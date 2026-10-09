@@ -22,6 +22,8 @@ interface SettingsShape {
   openaiApiKey: string
   klingAccessKey: string
   klingSecretKey: string
+  higgsfieldKeyId: string
+  higgsfieldKeySecret: string
   budgetTotalUsd: number
   budgetMode: 'observe' | 'warn' | 'cap'
   singleActionApprovalUsd: number
@@ -34,6 +36,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }): JSX.Element
   const loaded = useRef(false)
   const [saveErr, setSaveErr] = useState('')
   const [path, setPath] = useState('')
+  const [hfTeste, setHfTeste] = useState('')
 
   useEffect(() => {
     window.api.getSettings().then((data) => {
@@ -262,6 +265,51 @@ export function SettingsModal({ onClose }: { onClose: () => void }): JSX.Element
                 onChange={(e) => field('klingSecretKey', e.target.value)}
               />
             </label>
+
+            <div className="settings-section">Higgsfield (API — 50+ modelos de vídeo)</div>
+            <p className="hint" style={{ marginTop: -4 }}>
+              Crie a chave em console.higgsfield.ai. Ela vem como <b>um texto só</b>, no formato{' '}
+              <code>ID:SECRET</code> — cole o texto inteiro no campo abaixo (pode deixar o Secret vazio). Se o
+              console mostrar as duas partes separadas, use um campo para cada.
+            </p>
+            <label className="field">
+              Chave (ID:SECRET) ou só o ID
+              <input
+                type="password"
+                value={s.higgsfieldKeyId}
+                placeholder="cole aqui o texto inteiro da chave, com os dois-pontos"
+                onChange={(e) => field('higgsfieldKeyId', e.target.value)}
+              />
+            </label>
+            <label className="field">
+              Secret (só se veio separado do ID)
+              <input
+                type="password"
+                value={s.higgsfieldKeySecret}
+                placeholder="deixe vazio se colou ID:SECRET acima"
+                onChange={(e) => field('higgsfieldKeySecret', e.target.value)}
+              />
+            </label>
+            <div className="ai-row">
+              <button
+                className="btn"
+                disabled={!s.higgsfieldKeyId || hfTeste === '…'}
+                onClick={async () => {
+                  setHfTeste('…')
+                  const r = await window.api.higgsfieldTest({
+                    higgsfieldKeyId: s.higgsfieldKeyId,
+                    higgsfieldKeySecret: s.higgsfieldKeySecret
+                  })
+                  setHfTeste(r.message)
+                }}
+                title="Consulta o preço de um pedido na Higgsfield — não gasta crédito"
+              >
+                {hfTeste === '…' ? 'Testando…' : '🔌 Testar conexão'}
+              </button>
+            </div>
+            {hfTeste && hfTeste !== '…' && (
+              <div className={hfTeste.startsWith('✅') ? 'ai-status' : 'ai-error'}>{hfTeste}</div>
+            )}
 
             <div className="settings-section">🤖 Produtor IA — Orçamento</div>
             <label className="field">

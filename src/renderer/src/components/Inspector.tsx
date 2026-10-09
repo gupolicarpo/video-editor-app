@@ -1,3 +1,4 @@
+import { CROP_ASPECTS, cropParaAspecto, travaAspecto, type Crop } from '../crop'
 import { useEffect, useRef, useState } from 'react'
 import { nanoid } from 'nanoid'
 import { useEditor } from '../store'
@@ -88,6 +89,11 @@ export function Inspector({
   requestTab?: { tab: InspTab; nonce: number } | null
 } = {}): JSX.Element {
   const clip = useEditor((s) => s.clips.find((c) => c.id === s.selectedClipId))
+  const projectW = useEditor((s) => s.projectW)
+  const projectH = useEditor((s) => s.projectH)
+  // recorte com proporção travada: mover um lado refaz o eixo oposto
+  const trava = (cr: Crop, side: 'n' | 's' | 'e' | 'w'): Crop =>
+    clip?.cropAspect && media?.width && media?.height ? travaAspecto(cr, side, clip.cropAspect, media.width, media.height) : cr
   const allClips = useEditor((s) => s.clips)
   const tracks = useEditor((s) => s.tracks)
   const media = useEditor((s) => s.media.find((m) => m.id === clip?.mediaId))
@@ -100,6 +106,7 @@ export function Inspector({
   const remove = useEditor((s) => s.removeClip)
   const inspectorRef = useRef<HTMLDivElement>(null)
   const [tab, setTab] = useState<InspTab>('ajustar')
+  const [lockProp, setLockProp] = useState(false)
 
   useEffect(() => {
     inspectorRef.current?.scrollTo({ top: 0 })
@@ -244,6 +251,9 @@ export function Inspector({
           <div className="chk-row">
             <label>
               <input type="checkbox" checked={clip.text.bold} onChange={(e) => updateText({ bold: e.target.checked })} /> Negrito
+            </label>
+            <label className="check" title="Desligado: o texto quebra linha sozinho em 94% da tela (ou na borda mais próxima). Ligado: nunca quebra, só onde você der Enter.">
+              <input type="checkbox" checked={(clip.text.wrapRel ?? 0) >= 1} onChange={(e) => updateText({ wrapRel: e.target.checked ? 10 : undefined })} /> Não quebrar linha
             </label>
             <label>
               <input type="checkbox" checked={clip.text.italic} onChange={(e) => updateText({ italic: e.target.checked })} /> Itálico
@@ -402,7 +412,7 @@ export function Inspector({
               {isVisual && (
                 <>
                   <p className="hint" style={{ marginTop: -4 }}>
-                    Dica: arraste no preview e use as alças dos cantos para redimensionar.
+                    Dica: arraste no preview e use as alças dos cantos para redimensionar; as alças das arestas esticam só a largura ou a altura.
                   </p>
                   <Range
                     label="Tamanho"
@@ -413,6 +423,46 @@ export function Inspector({
                     display={`${Math.round(clip.scale * 100)}%`}
                     onChange={(v) => set({ scale: v })}
                   />
+                  <Range
+                    label="Largura"
+                    value={clip.scaleX ?? 1}
+                    min={0.1}
+                    max={4}
+                    step={0.01}
+                    display={`${Math.round((clip.scaleX ?? 1) * 100)}%`}
+                    onChange={(v) =>
+                      set(lockProp ? { scaleX: v, scaleY: ((clip.scaleY ?? 1) * v) / (clip.scaleX ?? 1) } : { scaleX: v })
+                    }
+                  />
+                  <Range
+                    label="Altura"
+                    value={clip.scaleY ?? 1}
+                    min={0.1}
+                    max={4}
+                    step={0.01}
+                    display={`${Math.round((clip.scaleY ?? 1) * 100)}%`}
+                    onChange={(v) =>
+                      set(lockProp ? { scaleY: v, scaleX: ((clip.scaleX ?? 1) * v) / (clip.scaleY ?? 1) } : { scaleY: v })
+                    }
+                  />
+                  <div className="align-grid">
+                    <button
+                      className="btn-mini"
+                      title="Mantém a proporção entre largura e altura ao arrastar"
+                      style={lockProp ? { background: 'var(--accent)', color: '#fff' } : undefined}
+                      onClick={() => setLockProp(!lockProp)}
+                    >
+                      Prop.
+                    </button>
+                    <button
+                      className="btn-mini"
+                      title="Remove o esticar (largura/altura = 100%)"
+                      onClick={() => { commit(); set({ scaleX: undefined, scaleY: undefined }) }}
+                      disabled={(clip.scaleX ?? 1) === 1 && (clip.scaleY ?? 1) === 1}
+                    >
+                      Zerar
+                    </button>
+                  </div>
                 </>
               )}
               <Range label="Posição X" value={clip.xFrac} min={-1} max={1} step={0.01} display={`${Math.round(clip.xFrac * 100)}%`} onChange={(v) => set({ xFrac: v })} />
@@ -436,6 +486,52 @@ export function Inspector({
               {isVisual && (
                 <>
                   <div className="insp-section">Recorte</div>
+                  <div className="hint" style={{ marginBottom: 6 }}>
+                    Arraste as bordas no preview com <b>✂ Recortar</b> (abaixo do vídeo), ou use os controles aqui.
+                  </div>
+                  <div className="field">
+                    Proporção do recorte (só este clipe)
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                      <button
+                        className={`btn-mini ${!clip.cropAspect ? 'active' : ''}`}
+                        title="Sem proporção travada: cada borda se move sozinha"
+                        onClick={() => { commit(); set({ cropAspect: undefined }) }}
+                      >
+                        Livre
+                      </button>
+                      {[...CROP_ASPECTS, { label: 'Projeto', v: projectW / projectH }].map((a) => (
+                        <button
+                          key={a.label}
+                          className={`btn-mini ${clip.cropAspect && Math.abs(clip.cropAspect - a.v) < 1e-3 ? 'active' : ''}`}
+                          title={`Recorta o centro deste clipe em ${a.label}. Nada é esticado. Depois, arraste as bordas no preview (✂ Recortar) ou os controles abaixo: a proporção fica travada.`}
+                          disabled={!media?.width || !media?.height}
+                          onClick={() => {
+                            commit()
+                            set({ crop: cropParaAspecto(media!.width, media!.height, a.v, clip.crop), cropAspect: a.v, fit: 'contain' })
+                          }}
+                        >
+                          {a.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    className="btn-mini full-mini"
+                    title="O mesmo corte central, aplicado a TODOS os clipes de vídeo e imagem da timeline."
+                    style={{ marginBottom: 8 }}
+                    onClick={() => {
+                      commit()
+                      const st = useEditor.getState()
+                      for (const c of st.clips) {
+                        if (c.type !== 'video' && c.type !== 'image') continue
+                        const m = st.media.find((x) => x.id === c.mediaId)
+                        if (!m?.width || !m?.height) continue
+                        st.updateClip(c.id, { crop: cropParaAspecto(m.width, m.height, projectW / projectH, c.crop), fit: 'contain' })
+                      }
+                    }}
+                  >
+                    ⬚ Corte central em todos os clipes
+                  </button>
                   <Range
                     label="Esquerda"
                     value={(clip.crop?.l ?? 0) * 100}
@@ -448,7 +544,7 @@ export function Inspector({
                       let l = v / 100
                       let r = cr.r
                       if (l + r > 0.9) r = 0.9 - l
-                      set({ crop: { ...cr, l, r } })
+                      set({ crop: trava({ ...cr, l, r }, 'w') })
                     }}
                   />
                   <Range
@@ -463,7 +559,7 @@ export function Inspector({
                       let r = v / 100
                       let l = cr.l
                       if (l + r > 0.9) l = 0.9 - r
-                      set({ crop: { ...cr, l, r } })
+                      set({ crop: trava({ ...cr, l, r }, 'e') })
                     }}
                   />
                   <Range
@@ -478,7 +574,7 @@ export function Inspector({
                       let t = v / 100
                       let b = cr.b
                       if (t + b > 0.9) b = 0.9 - t
-                      set({ crop: { ...cr, t, b } })
+                      set({ crop: trava({ ...cr, t, b }, 'n') })
                     }}
                   />
                   <Range
@@ -493,12 +589,12 @@ export function Inspector({
                       let b = v / 100
                       let t = cr.t
                       if (t + b > 0.9) t = 0.9 - b
-                      set({ crop: { ...cr, t, b } })
+                      set({ crop: trava({ ...cr, t, b }, 's') })
                     }}
                   />
                   <button
                     className="btn-mini full-mini"
-                    onClick={() => { commit(); set({ crop: undefined }) }}
+                    onClick={() => { commit(); set({ crop: undefined, cropAspect: undefined }) }}
                     disabled={!clip.crop}
                   >
                     Zerar recorte
@@ -530,12 +626,12 @@ export function Inspector({
               )}
 
               <div className="align-grid">
-                <button className="btn-mini" title="Esquerda" onClick={() => { commit(); set({ xFrac: (isVisual ? clip.scale : 0.5) / 2 - 0.5 }) }}>⬅</button>
+                <button className="btn-mini" title="Esquerda" onClick={() => { commit(); set({ xFrac: (isVisual ? clip.scale * (clip.scaleX ?? 1) : 0.5) / 2 - 0.5 }) }}>⬅</button>
                 <button className="btn-mini" title="Centro H" onClick={() => { commit(); set({ xFrac: 0 }) }}>⬌</button>
-                <button className="btn-mini" title="Direita" onClick={() => { commit(); set({ xFrac: 0.5 - (isVisual ? clip.scale : 0.5) / 2 }) }}>➡</button>
-                <button className="btn-mini" title="Topo" onClick={() => { commit(); set({ yFrac: (isVisual ? clip.scale : 0.3) / 2 - 0.5 }) }}>⬆</button>
+                <button className="btn-mini" title="Direita" onClick={() => { commit(); set({ xFrac: 0.5 - (isVisual ? clip.scale * (clip.scaleX ?? 1) : 0.5) / 2 }) }}>➡</button>
+                <button className="btn-mini" title="Topo" onClick={() => { commit(); set({ yFrac: (isVisual ? clip.scale * (clip.scaleY ?? 1) : 0.3) / 2 - 0.5 }) }}>⬆</button>
                 <button className="btn-mini" title="Centro V" onClick={() => { commit(); set({ yFrac: 0 }) }}>⬍</button>
-                <button className="btn-mini" title="Base" onClick={() => { commit(); set({ yFrac: 0.5 - (isVisual ? clip.scale : 0.3) / 2 }) }}>⬇</button>
+                <button className="btn-mini" title="Base" onClick={() => { commit(); set({ yFrac: 0.5 - (isVisual ? clip.scale * (clip.scaleY ?? 1) : 0.3) / 2 }) }}>⬇</button>
               </div>
             </>
           )}

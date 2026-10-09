@@ -14,7 +14,9 @@ const ENCRYPTED_FIELDS = [
   'openaiApiKey',
   'klingAccessKey',
   'klingSecretKey',
-  'elevenApiKey'
+  'elevenApiKey',
+  'higgsfieldKeyId',
+  'higgsfieldKeySecret'
 ] as const
 const ENC_PREFIX = 'enc:'
 
@@ -67,6 +69,9 @@ export interface Settings {
   // Kling developer API (JWT: access key + secret) — for direct API calls (gap fill etc.)
   klingAccessKey: string
   klingSecretKey: string
+  // Higgsfield (uma chave com duas partes: ID e Secret, criadas em console.higgsfield.ai)
+  higgsfieldKeyId: string
+  higgsfieldKeySecret: string
   // AI Producer budget governance
   budgetTotalUsd: number
   budgetMode: 'observe' | 'warn' | 'cap'
@@ -98,6 +103,8 @@ const defaults: Settings = {
   openaiApiKey: '',
   klingAccessKey: '',
   klingSecretKey: '',
+  higgsfieldKeyId: '',
+  higgsfieldKeySecret: '',
   budgetTotalUsd: 10,
   budgetMode: 'warn',
   singleActionApprovalUsd: 0.5,

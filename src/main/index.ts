@@ -16,6 +16,8 @@ import {
   computePeaksFfmpeg
 } from './ffmpeg'
 import { ensureEditProxy, setPlaybackActive } from './proxy'
+import { renderAudioStem, stemPath, dropAudio, freePath, type StemClip } from './audioStem'
+import { unlinkSync as apagaArquivo } from 'fs'
 import { loadSettings, saveSettings, saveSettingsReport, settingsFilePath } from './settings'
 import { generateVideo, enhancePrompt } from './ai'
 import { cancelSeedanceGeneration } from './ai/seedance'
@@ -23,6 +25,7 @@ import { lumaModify } from './ai/luma'
 import { heygenGenerate } from './ai/heygen'
 import { gapFill } from './ai/gapfill'
 import { klingGenerate } from './ai/kling'
+import { hfPrepare, hfGenerate, hfCancel, hfTest } from './ai/higgsfield'
 import { elevenIsolate, elevenBalance } from './ai/eleven'
 import { generateElement } from './ai/elements'
 import { remakeAnalyze, remakeRefine } from './ai/remake'
@@ -387,6 +390,70 @@ function registerIpc(): void {
     })
   })
   ipcMain.handle('export:cancel', async () => cancelRender())
+  ipcMain.handle('dialog:pickFolder', async (_e, title: string) => {
+    const res = await dialog.showOpenDialog(mainWindow!, {
+      title: title || 'Escolher pasta',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    return res.canceled || !res.filePaths[0] ? null : res.filePaths[0]
+  })
+  // Caminho livre para um arquivo novo dentro de uma pasta.
+  ipcMain.handle('export:freePath', (_e, dir: string, nome: string, ext: string) => freePath(dir, nome, ext))
+  // Tira a trilha de áudio do render (cópia do vídeo, sem reencodar) e apaga o temporário.
+  ipcMain.handle('export:dropAudio', async (_e, inPath: string, outPath: string, apagarEntrada = true) => {
+    await dropAudio(inPath, outPath)
+    if (apagarEntrada) {
+      try {
+        apagaArquivo(inPath)
+      } catch {
+        /* temporário: se ficar, não faz mal */
+      }
+    }
+    return outPath
+  })
+  // Pasta das faixas separadas, ao lado do MP4 exportado (nome livre, criada aqui).
+  ipcMain.handle('export:stemsDir', (_e, mp4Path: string) => {
+    const base = mp4Path.replace(/\.[^.\\/]+$/, '')
+    let dir = `${base} - faixas separadas`
+    for (let n = 2; existsSync(dir); n++) dir = `${base} - faixas separadas (${n})`
+    require('fs').mkdirSync(dir, { recursive: true })
+    return dir
+  })
+
+  // Exporta faixas de áudio como WAV separados (um arquivo por faixa), cada um
+  // com a duração inteira da timeline — entram de volta em 00:00 e encaixam.
+  ipcMain.handle(
+    'export:audioStems',
+    async (
+      e,
+      payload: { stems: Array<{ name: string; clips: StemClip[] }>; duration: number; dir?: string }
+    ) => {
+      // `dir` vem preenchido quando a pasta já foi escolhida (exportar tudo separado)
+      let dir = payload.dir
+      if (!dir) {
+        const res = await dialog.showOpenDialog(mainWindow!, {
+          title: 'Pasta para salvar as faixas de áudio',
+          properties: ['openDirectory', 'createDirectory']
+        })
+        if (res.canceled || !res.filePaths[0]) return { ok: false, canceled: true, files: [] as string[] }
+        dir = res.filePaths[0]
+      }
+      const files: string[] = []
+      try {
+        for (let i = 0; i < payload.stems.length; i++) {
+          const stem = payload.stems[i]
+          const out = stemPath(dir, stem.name)
+          await renderAudioStem(stem.clips, payload.duration, out, (pct) =>
+            e.sender.send('export:stemProgress', { index: i, total: payload.stems.length, pct })
+          )
+          files.push(out)
+        }
+        return { ok: true, files }
+      } catch (err) {
+        return { ok: false, files, error: String((err as Error).message || err) }
+      }
+    }
+  )
 
   // Settings (API keys, prefs).
   ipcMain.handle('settings:get', async () => loadSettings())
@@ -445,6 +512,24 @@ function registerIpc(): void {
   ipcMain.handle('kling:generate', async (e, payload) =>
     klingGenerate(payload, (status) => e.sender.send('ai:progress', status))
   )
+
+  // Higgsfield: preparar (upload + custo real) é separado de gerar, para o
+  // renderer passar pelo orçamento ANTES de gastar créditos.
+  ipcMain.handle('higgsfield:prepare', async (e, req) =>
+    hfPrepare(req, (status) => e.sender.send('ai:progress', status))
+  )
+  ipcMain.handle('higgsfield:generate', async (e, p: { path: string; body: Record<string, unknown>; modelId: string }) => {
+    const res = await hfGenerate(p.path, p.body, p.modelId, (status) => e.sender.send('ai:progress', status))
+    if (res.ok && res.mediaPath) allowMediaPath(res.mediaPath)
+    return res
+  })
+  ipcMain.handle('higgsfield:cancel', async () => hfCancel())
+  // Testa a chave com o endpoint de estimativa (gratuito). Salva o patch antes,
+  // para testar exatamente o que está nos campos, mesmo sem clicar em Salvar.
+  ipcMain.handle('higgsfield:test', async (_e, patch?: { higgsfieldKeyId?: string; higgsfieldKeySecret?: string }) => {
+    if (patch && (patch.higgsfieldKeyId || patch.higgsfieldKeySecret)) saveSettingsReport(patch)
+    return hfTest()
+  })
 
   ipcMain.handle('remake:analyze', async (e, sourcePath) =>
     remakeAnalyze(sourcePath, (status) => e.sender.send('ai:progress', status))

@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react'
 import { nanoid } from 'nanoid'
 import { useEditor } from '../store'
+
+// Formatos do projeto. 9:16 é o de Reels/Shorts/TikTok.
+const FORMATOS = [
+  { v: '1920x1080', label: '16:9 · 1920×1080' },
+  { v: '1080x1920', label: '9:16 · Reels 1080×1920' },
+  { v: '1080x1080', label: '1:1 · 1080×1080' },
+  { v: '1080x1350', label: '4:5 · 1080×1350' },
+  { v: '3840x2160', label: '16:9 · 4K' }
+]
 import type { ProjectData } from '../types'
 import type { LibTab } from './LibraryPanel'
 import type { InspTab } from './Inspector'
@@ -49,6 +58,9 @@ export function Toolbar({
 }): JSX.Element {
   const addMedia = useEditor((s) => s.addMedia)
   const clips = useEditor((s) => s.clips)
+  const projectW = useEditor((s) => s.projectW)
+  const projectH = useEditor((s) => s.projectH)
+  const setProject = useEditor((s) => s.setProject)
   const undo = useEditor((s) => s.undo)
   const redo = useEditor((s) => s.redo)
   const past = useEditor((s) => s._past.length)
@@ -197,6 +209,24 @@ ${(e as Error).message}`)
         </button>
 
         <div className="tb-div" />
+        <select
+          className="tb-format"
+          value={`${projectW}x${projectH}`}
+          onChange={(e) => {
+            const [w, h] = e.target.value.split('x').map(Number)
+            if (w && h) setProject({ projectW: w, projectH: h })
+          }}
+          title="Formato do projeto: muda o preview e o tamanho padrão da exportação. Os clipes não mudam — use ✂ Recortar (ou o botão na seção Recorte) para enquadrar."
+        >
+          {FORMATOS.map((f) => (
+            <option key={f.v} value={f.v}>
+              {f.label}
+            </option>
+          ))}
+          {!FORMATOS.some((f) => f.v === `${projectW}x${projectH}`) && (
+            <option value={`${projectW}x${projectH}`}>{`${projectW}×${projectH}`}</option>
+          )}
+        </select>
         <button className={focus ? 'tb-toggle on' : 'tb-toggle'} onClick={onToggleFocus} title="Esconder painéis (tela cheia do vídeo)">
           ⛶ Foco
         </button>

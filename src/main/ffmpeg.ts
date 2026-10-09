@@ -473,6 +473,8 @@ export interface RenderClip {
   hasAudio: boolean
   // transform (fraction of canvas); default full-frame
   scale: number // 1 = fit
+  scaleX?: number // multiplies scale on X (absent = 1)
+  scaleY?: number // multiplies scale on Y (absent = 1)
   xFrac: number // 0 = centered offset baseline; px offset = xFrac*width
   yFrac: number
   rotate?: number // giro fixo em graus, somado ao giro das animacoes
@@ -1078,7 +1080,7 @@ function animFilters(
 }
 
 // atempo only accepts 0.5..2.0 per instance; chain to reach any factor.
-function atempoChain(speed: number): string[] {
+export function atempoChain(speed: number): string[] {
   const out: string[] = []
   let f = speed
   while (f > 2.0) {
@@ -1126,7 +1128,7 @@ function xfadeName(t: string): string {
 // this one formula covers both; that's a deliberate simplification against
 // the spec's separate equal-power law for native mono input, accepted
 // because this app's audio is stereo in practice (game/mic capture).
-function panFilter(pan: number | undefined): string {
+export function panFilter(pan: number | undefined): string {
   const p = Math.max(-1, Math.min(1, pan ?? 0))
   if (p === 0) return ''
   const f = (n: number): string => n.toFixed(4)
@@ -1475,8 +1477,11 @@ async function renderTimelinePass(
     }
 
     const sw = Math.max(0.01, clip.scale)
-    const cw = Math.round(width * sw)
-    const ch = Math.round(height * sw)
+    const cw0 = Math.round(width * sw)
+    const ch0 = Math.round(height * sw)
+    const cw = Math.round(cw0 * Math.max(0.01, clip.scaleX ?? 1))
+    const ch = Math.round(ch0 * Math.max(0.01, clip.scaleY ?? 1))
+    const stretch = cw !== cw0 || ch !== ch0 ? `,scale=${cw}:${ch}` : ''
     const xoff = Math.round(clip.xFrac * width)
     const yoff = Math.round(clip.yFrac * height)
     let x = `(W-w)/2+${xoff}`
@@ -1516,7 +1521,7 @@ async function renderTimelinePass(
     // or rotated (X/Y inside the geq mask must be the element's own coordinates).
     const mask = maskChain(clip.mask, cw, ch)
     filters.push(
-      `[${srcN}]${setpts},${fitTo(clip.fit, cw, ch, true)}${fx}${an.wipeChain}${an.rotChain}${an.scaleChain}${eqOf(clip)}${mask}${opacityChain}${fadeChain}${an.fades}[${vlabel}]`
+      `[${srcN}]${setpts},${fitTo(clip.fit, cw0, ch0, true)}${stretch}${fx}${an.wipeChain}${an.rotChain}${an.scaleChain}${eqOf(clip)}${mask}${opacityChain}${fadeChain}${an.fades}[${vlabel}]`
     )
     ops.push({ order: clip.trackOrder, time: normalStart, label: vlabel, x, y, s: normalStart, e: normalEnd })
   }

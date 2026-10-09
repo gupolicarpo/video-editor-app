@@ -36,6 +36,25 @@ const api = {
     ipcRenderer.invoke('dialog:saveFile', defaultName),
   render: (payload: unknown) => ipcRenderer.invoke('export:render', payload),
   cancelRender: (): Promise<boolean> => ipcRenderer.invoke('export:cancel'),
+  exportAudioStems: (payload: {
+    stems: Array<{ name: string; clips: unknown[] }>
+    duration: number
+    dir?: string
+  }): Promise<{ ok: boolean; files: string[]; canceled?: boolean; error?: string }> =>
+    ipcRenderer.invoke('export:audioStems', payload),
+  pickFolder: (title: string): Promise<string | null> => ipcRenderer.invoke('dialog:pickFolder', title),
+  exportFreePath: (dir: string, nome: string, ext: string): Promise<string> =>
+    ipcRenderer.invoke('export:freePath', dir, nome, ext),
+  exportDropAudio: (inPath: string, outPath: string, apagarEntrada = true): Promise<string> =>
+    ipcRenderer.invoke('export:dropAudio', inPath, outPath, apagarEntrada),
+  exportStemsDir: (mp4Path: string): Promise<string> => ipcRenderer.invoke('export:stemsDir', mp4Path),
+  onStemProgress: (cb: (p: { index: number; total: number; pct: number }) => void): (() => void) => {
+    const listener = (_e: unknown, p: { index: number; total: number; pct: number }): void => cb(p)
+    ipcRenderer.on('export:stemProgress', listener)
+    return () => {
+      ipcRenderer.removeListener('export:stemProgress', listener)
+    }
+  },
   onExportProgress: (cb: (p: { percent: number; time: number }) => void) => {
     const listener = (_e: unknown, p: any) => cb(p)
     ipcRenderer.on('export:progress', listener)
@@ -53,6 +72,19 @@ const api = {
   heygenGenerate: (payload: unknown) => ipcRenderer.invoke('heygen:generate', payload),
   gapFill: (payload: unknown) => ipcRenderer.invoke('ai:gapFill', payload),
   klingGenerate: (payload: unknown) => ipcRenderer.invoke('kling:generate', payload),
+  higgsfieldPrepare: (
+    req: unknown
+  ): Promise<{ ok: boolean; error?: string; body?: Record<string, unknown>; path?: string; usd?: number; credits?: number }> =>
+    ipcRenderer.invoke('higgsfield:prepare', req),
+  higgsfieldGenerate: (p: {
+    path: string
+    body: Record<string, unknown>
+    modelId: string
+  }): Promise<{ ok: boolean; mediaPath?: string; error?: string; requestId?: string }> =>
+    ipcRenderer.invoke('higgsfield:generate', p),
+  higgsfieldCancel: (): Promise<boolean> => ipcRenderer.invoke('higgsfield:cancel'),
+  higgsfieldTest: (patch?: { higgsfieldKeyId?: string; higgsfieldKeySecret?: string }): Promise<{ ok: boolean; message: string }> =>
+    ipcRenderer.invoke('higgsfield:test', patch),
   remakeAnalyze: (sourcePath: string) => ipcRenderer.invoke('remake:analyze', sourcePath),
   remakeRefine: (payload: unknown) => ipcRenderer.invoke('remake:refine', payload),
   budgetState: () => ipcRenderer.invoke('budget:state'),

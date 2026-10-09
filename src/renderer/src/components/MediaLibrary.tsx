@@ -1,6 +1,7 @@
 import { memo, useEffect, useState } from 'react'
 import { useEditor } from '../store'
 import { fmtTime } from '../util'
+import { getThumbnail } from '../mediaTools'
 import type { MediaItem } from '../types'
 
 // Card da biblioteca. FORA do componente pai, e memoizado, de propósito.
@@ -28,6 +29,20 @@ const Card = memo(function Card({
   onRemove: (id: string) => void
 }): JSX.Element {
   const pct = useEditor((s) => s.proxyProgress[m.id])
+  // Miniatura em IMAGEM (gerada uma vez, em cache). Um <video> por card
+  // mantinha um player vivo por mídia da biblioteca — 80+ num projeto grande.
+  const [thumb, setThumb] = useState<string | null>(null)
+  useEffect(() => {
+    let vivo = true
+    if (m.type === 'video') {
+      getThumbnail(m.editProxyPath || m.path)
+        .then((d) => vivo && setThumb(d))
+        .catch(() => {})
+    }
+    return () => {
+      vivo = false
+    }
+  }, [m.type, m.path, m.editProxyPath])
   return (
     <div
       className={sumiu ? 'media-card compact missing' : 'media-card compact'}
@@ -39,9 +54,7 @@ const Card = memo(function Card({
       title={`${m.name}${m.width ? ` · ${m.width}×${m.height}` : ''}`}
     >
       <div className="media-thumb">
-        {m.type === 'video' && (
-          <video src={window.api.mediaUrl(m.path)} muted preload="metadata" draggable={false} />
-        )}
+        {m.type === 'video' && thumb && <img src={thumb} alt={m.name} draggable={false} />}
         {m.type === 'image' && <img src={window.api.mediaUrl(m.path)} alt={m.name} draggable={false} />}
         {m.type === 'audio' && <div className="audio-icon">🎵</div>}
         {m.type !== 'image' && <span className="media-dur">{fmtTime(m.duration)}</span>}

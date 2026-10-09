@@ -27,7 +27,7 @@ dele e ficam **só na máquina** (`settings.json`).
 - `src/renderer/src/` — UI React: `store.ts` (zustand: clips/tracks/media + undo/redo + projeto),
   `types.ts`, `components/` (Timeline, Preview, Inspector, AIPanel, Toolbar, Settings/Export modais),
   `transitions.ts`, `textRender.ts`, `mediaTools.ts` (waveforms/thumbnails).
-- `mcp/` — servidor MCP: `src/index.ts` (17 ferramentas), `src/project.ts` (lê/grava o MESMO
+- `mcp/` — servidor MCP: `src/index.ts` (18 ferramentas), `src/project.ts` (lê/grava o MESMO
   arquivo de projeto do app + lê `settings.json`), `src/render.ts` (converte e chama o motor;
   texto via ffmpeg `drawtext`), `src/seedance.ts`. Bundle: `dist/index.js`. Extensão: `video-editor.mcpb`.
 
@@ -39,7 +39,7 @@ dele e ficam **só na máquina** (`settings.json`).
   (`%APPDATA%/video-editor-app/autosave.vedit.json`, ou `VEDIT_PROJECT`). O app observa o arquivo e
   **recarrega** quando o MCP altera (mantenha o app aberto com `npm start` pra ver ao vivo).
   Usa as chaves salvas no app (⚙ Configurações): Seedance/DeepSeek.
-- **Ferramentas (17):** (todas as de transformação aceitam `rotate` em graus) `get_project`, `set_project_settings`, `import_media`, `add_track`,
+- **Ferramentas (18):** (todas as de transformação aceitam `rotate` em graus) `get_project`, `set_project_settings`, `import_media`, `add_track`, `set_track`,
   `add_clip`, `add_text`, `update_clip`, `set_transition`, `remove_clip`, `enhance_clip`,
   `add_effect`, `set_anim`, `enhance_audio`, `apply_look`, `generate_video` (Seedance gerar/editar),
   `generate_fx` (HyperFrames local, WebM transparente) e `render` (exportar MP4).
@@ -56,6 +56,7 @@ dele e ficam **só na máquina** (`settings.json`).
 - Visual: velocidade, filtros de cor, transições **xfade reais**, efeitos de movimento (zoom punch,
   Ken Burns, pan…), **animações de elemento (in/loop/out + direção) — assadas no export via
   expressões ffmpeg** (fade alpha / overlay x-y / scale eval=frame / rotate / geq na alfa).
+- **Largura/altura independentes** (`clip.scaleX`/`scaleY`, multiplicam `scale` por eixo; ausente = 1; Inspetor: Largura/Altura/Prop./Zerar; MCP `update_clip`), **alças de aresta no preview** (n/s/e/w; Shift no canto estica livre). Ordem no export: crop → fit na caixa não esticada → esticar → efeitos/anims/rotate.
 - **Giro fixo do elemento** (`clip.rotate`, 0–360°, no Inspetor → Ajustar): slider + botões
   ↺90°/↻90°/180°/Zerar. Serve para apontar uma seta PNG para qualquer lado sem depender de animação.
   Entra no **mesmo vetor `rot`** do `animFilters`, e não como um filtro próprio — assim herda o pad
@@ -106,6 +107,37 @@ dele e ficam **só na máquina** (`settings.json`).
 - **✂ Remover fundo** (`src/main/matte.ts` + `components/MattePanel.tsx`): RobustVideoMatting local
   (ONNX, `vendor/models/rvm_mobilenetv3_fp32.onnx`). Gera WebM/VP9 com alfa real; o motor já compõe.
   Requer Python com `onnxruntime` + `numpy`. Com `onnxruntime-directml` usa a GPU sozinho.
+
+### Formato, recorte por proporção, texto e export separado (out/2026)
+- **Formato do projeto** (seletor na barra: 16:9, 9:16 Reels, 1:1, 4:5, 4K) muda `projectW/H`; preview e
+  export seguem. ⚠️ Exportar numa proporção diferente da do projeto reorganiza tudo (caixas são % da
+  tela): o certo é converter o projeto. A conversão 16:9→9:16 que preserva a faixa central usa fator
+  k = 1920/1080 nos dois eixos, `xFrac` × 3,16 e `scale` recalculado pelo contain da fonte recortada.
+- **Recorte com proporção por clipe** (`src/renderer/src/crop.ts`: `cropParaAspecto`, `travaAspecto`;
+  `clip.cropAspect`). Botões Livre/9:16/4:5/1:1/4:3/16:9/Projeto na seção Recorte; com proporção travada,
+  mover uma borda (alças ✂ ou sliders) refaz o eixo oposto. Não entra no payload do export (só `crop`).
+- **O palco do preview é dimensionado por `ResizeObserver`**, não por CSS. `height:100%` +
+  `aspect-ratio` + `max-width` perdia a proporção quando a área era mais alta que larga (medido 1,27 em
+  vez de 1,78); clipes recortados (`object-fit: fill`) apareciam deformados só no preview e o usuário
+  "corrigia" à mão — o export saía deformado.
+- **Texto: `text.wrapRel`** fixa a largura de quebra (fração da largura da tela; ≥1 = não quebra) no
+  lugar da regra automática (94% / borda mais próxima), lido por `layoutTextClip` e pelo preview.
+  Checkbox "Não quebrar linha" no Inspetor. A caixa do preview tem `width: max-content`: sem isso, um
+  elemento absoluto com `left:50%` só dispõe da metade do palco e quebrava todo texto em 50% numa
+  tela 9:16 (o export não quebrava). Verificado por medição: 15 textos, desvio ≤0,02% da tela.
+- **Export de faixas separadas** (`src/main/audioStem.ts`): checkbox no Exportar gera
+  `<nome> - faixas separadas/` com `Vídeo (sem áudio).mp4` + um WAV 48 kHz 24-bit por faixa
+  (`aresample=async=1:first_pts=0,apad=whole_dur` garante silêncio inicial e duração exata).
+- **Higgsfield** (`src/main/ai/higgsfield.ts`, `src/shared/higgsfield.ts`, `HiggsfieldPanel.tsx` no
+  topo do Produtor): chave única `ID:SECRET` (`Authorization: Key …`), upload por URL pré-assinada,
+  `POST /estimate/<modelo>` dá o custo antes de gastar, poll com backoff, cobra só em sucesso.
+  Modelos: Seedance 2.5/2.0 ref-to-video (várias imagens), Kling 2.5, Hailuo 2.3. "Gerar" usa o clipe
+  selecionado na timeline (imagem direta; vídeo = quadro na agulha).
+- **Travar clipe** (`clip.locked`): não arrasta, nudge pula, e vira parede no ripple (`closeGaps`).
+- **Nunca abrir o app a partir da sessão do Claude**: ele herda a leitura fantasma de `%APPDATA%`
+  (ver acima) e carrega outro projeto. O arquivo real sai pelo caminho UNC `\\localhost\C$\...`.
+- Teste `tests/reliability.test.mjs`: o caso "chunk join" (121,35 s esperados) mede 121,68 s nesta
+  máquina — não depende das mudanças de scaleX/scaleY; investigar o concat dos pedaços.
 
 ## Limitações / próximos passos
 - Transição com clipe em PiP assume tela cheia no segmento do xfade (caso comum: clipes full-frame).
@@ -291,7 +323,8 @@ dele e ficam **só na máquina** (`settings.json`).
   faz 3D real; não há perspectiva/foreshortening.
 - `wipe` e `neon` usam `geq` na alfa (por pixel) — **caro**; evite em clipes longos/4K.
 - `credits` e `balloon` dão a volta com um **teletransporte** (sem crossfade na emenda).
-- **MCP (17 ferramentas)** agora inclui `add_effect`, `set_anim`, `enhance_audio`, `apply_look` e
+- **Volume por faixa** (`track.volume` 0..2, ganho de mesa somado ao volume do clipe; slider no cabeçalho da faixa, tool MCP `set_track`).
+- **MCP (18 ferramentas)** agora inclui `add_effect`, `set_anim`, `enhance_audio`, `apply_look` e
   `generate_fx` (HyperFrames local);
   ainda não expõe gap-fill/remake (dependem de módulos com Electron).
 - **Seedance API não serve para material com o rosto do usuário.** A moderação da BytePlus recusa

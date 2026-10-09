@@ -29,6 +29,7 @@ export interface Track {
   muted?: boolean // silence this track's clips (visuals still show)
   solo?: boolean // when any track is solo, only solo tracks are audible
   locked?: boolean // clips can't be dragged/trimmed
+  volume?: number // ganho da faixa 0..2 (1 = 100%), mesma escala de clip.volume
 }
 
 export type FitMode = 'contain' | 'cover' | 'fill'
@@ -167,6 +168,7 @@ export interface ClipAnim {
 export interface TextConfig {
   content: string
   fontSizeRel: number // fraction of canvas height
+  wrapRel?: number // largura máxima da caixa (fração da largura da tela) antes de quebrar linha; ausente = regra automática (94% / borda mais próxima); >= 1 = não quebra
   color: string
   fontFamily: string
   bold: boolean
@@ -190,6 +192,8 @@ export interface Clip {
   detachedFromClipId?: string // video clip that owns this detached audio
   // transform for picture-in-picture / layering
   scale: number // 1 = full canvas box
+  scaleX?: number // largura independente: multiplica scale no eixo X (ausente = 1)
+  scaleY?: number // altura independente: multiplica scale no eixo Y (ausente = 1)
   xFrac: number
   yFrac: number
   /** Giro fixo em graus (0..360). Nao confundir com as animacoes de rotacao. */
@@ -219,9 +223,14 @@ export interface Clip {
   mask?: MaskShape
   // recorte de bordas: fracao removida de cada lado da fonte, antes do enquadramento (fit/scale/xFrac/yFrac/rotate/anims)
   crop?: { l: number; r: number; t: number; b: number }
+  cropAspect?: number // proporção (w/h) travada do recorte, ex. 9/16; ausente = livre
   // Clipes com o mesmo groupId formam um GRUPO: selecionar um seleciona todos,
   // então movem juntos. Só organização da timeline — não vai para o export.
   groupId?: string
+  // CADEADO: travado na posição. Não é arrastado, aparado nem empurrado, e o
+  // fechamento de buraco ao apagar não o move (nem o que vem depois dele na
+  // faixa). Só organização da timeline — não vai para o export.
+  locked?: boolean
   // text
   text?: TextConfig
 }

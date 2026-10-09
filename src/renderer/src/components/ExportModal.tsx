@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useEditor } from '../store'
 import { rasterizeText } from '../textRender'
 import { analyzeTimeline, VERDICT_LABEL } from '../quality'
-import { clipVolumeGain } from '../../../shared/audio'
+import { clipVolumeGain, trackVolumeGain } from '../../../shared/audio'
 
 const PRESETS = [
   { label: '1080p 16:9', w: 1920, h: 1080 },
@@ -22,6 +22,106 @@ export function ExportModal({ onClose }: { onClose: () => void }): JSX.Element {
   const [error, setError] = useState('')
   const [review, setReview] = useState<string[] | null>(null)
   const [outputPath, setOutputPath] = useState('')
+  // exportação de faixas de áudio separadas (stems)
+  const [stemSel, setStemSel] = useState<Set<string>>(new Set())
+  const [stemBusy, setStemBusy] = useState('')
+  const [stemFiles, setStemFiles] = useState<string[]>([])
+  const [stemErr, setStemErr] = useState('')
+  // "Salvar também as faixas separadas": fica DENTRO do fluxo normal de exportar
+  // (destino + Renderizar). Como botão à parte, lá embaixo, ninguém achava — o
+  // usuário exportou um MP4 chamado "stems_dividido" e saiu tudo mixado.
+  const [separar, setSeparar] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('export.separar') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [pastaFaixas, setPastaFaixas] = useState('')
+  const faixasAudio = store.tracks
+    .filter((t) => t.kind === 'audio')
+    .map((t) => ({ t, n: store.clips.filter((c) => c.trackId === t.id && c.type === 'audio').length }))
+
+  useEffect(() => {
+    return window.api.onStemProgress(({ index, total, pct }) =>
+      setStemBusy(`Exportando áudio ${index + 1} de ${total}… ${Math.round(pct * 100)}%`)
+    )
+  }, [])
+
+  // Todas as faixas que têm som: as de áudio, e as de vídeo cujos clipes têm
+  // áudio audível (o som do jogo, por exemplo). Usado em "exportar tudo separado".
+  function stemsDeTudo(st: ReturnType<typeof useEditor.getState>): Array<{ name: string; clips: unknown[] }> {
+    const out: Array<{ name: string; clips: unknown[] }> = []
+    for (const t of st.tracks) {
+      const clips = st.clips
+        .filter((c) => c.trackId === t.id && (c.type === 'audio' || c.type === 'video'))
+        .map((c) => {
+          const m = st.media.find((mm) => mm.id === c.mediaId)
+          if (!m || (c.type === 'video' && !m.hasAudio)) return null
+          const volume = clipVolumeGain(c.volume) * trackVolumeGain(t) * st.masterVolume
+          if (c.type === 'video' && volume <= 0) return null
+          return {
+            mediaPath: c.type === 'audio' ? c.audioSourcePath || m.audioPath || m.path : m.audioPath || m.path,
+            start: c.start,
+            duration: c.duration,
+            inPoint: c.inPoint,
+            speed: c.speed,
+            volume,
+            pan: c.pan,
+            fadeIn: c.fadeIn,
+            fadeOut: c.fadeOut
+          }
+        })
+        .filter((c) => !!c && !!c.mediaPath)
+      if (clips.length === 0) continue
+      // faixa de vídeo mutada: o som dela não está na mixagem, então fica de fora
+      if (t.kind === 'video' && t.muted) continue
+      out.push({ name: t.kind === 'video' ? `${t.name} (som do vídeo)` : t.name, clips })
+    }
+    return out
+  }
+
+  async function exportStems(): Promise<void> {
+    const st = useEditor.getState()
+    const stems = st.tracks
+      .filter((t) => stemSel.has(t.id))
+      .map((t) => ({
+        name: t.name,
+        clips: st.clips
+          .filter((c) => c.trackId === t.id && c.type === 'audio')
+          .map((c) => {
+            const m = st.media.find((mm) => mm.id === c.mediaId)
+            return {
+              // mesmo caminho que a exportação do vídeo usa para um clipe de áudio
+              mediaPath: c.audioSourcePath || m?.audioPath || m?.path || '',
+              start: c.start,
+              duration: c.duration,
+              inPoint: c.inPoint,
+              speed: c.speed,
+              // o volume do clipe vale mesmo com a faixa mutada: quem marcou a
+              // faixa para exportar quer o áudio dela
+              volume: clipVolumeGain(c.volume) * trackVolumeGain(t) * st.masterVolume,
+              pan: c.pan,
+              fadeIn: c.fadeIn,
+              fadeOut: c.fadeOut
+            }
+          })
+          .filter((c) => !!c.mediaPath)
+      }))
+    if (stems.length === 0) return
+    setStemErr('')
+    setStemFiles([])
+    setStemBusy('Exportando áudio…')
+    try {
+      const res = await window.api.exportAudioStems({ stems, duration: st.duration() })
+      if (res.ok) setStemFiles(res.files)
+      else if (!res.canceled) setStemErr(res.error || 'Falha ao exportar o áudio.')
+    } catch (e) {
+      setStemErr((e as Error).message)
+    } finally {
+      setStemBusy('')
+    }
+  }
 
   const report = useMemo(
     () => analyzeTimeline(store.clips, store.media, store.duration(), store.projectW, store.projectH),
@@ -65,20 +165,9 @@ export function ExportModal({ onClose }: { onClose: () => void }): JSX.Element {
     }
   }
 
-  async function doExport(): Promise<void> {
-    setError('')
-    setDone(null)
-    const st = useEditor.getState()
-    const duration = st.duration()
-    if (duration <= 0) {
-      setError('Adicione clipes à timeline antes de exportar.')
-      return
-    }
-    if (!outputPath) {
-      setError('Escolha onde salvar o vídeo antes de renderizar.')
-      return
-    }
-
+  // Monta o payload do motor, campo a campo (ver CLAUDE.md). `semAudio` zera o
+  // áudio de todos os clipes — usado para exportar só a imagem.
+  async function montaClips(st: ReturnType<typeof useEditor.getState>, semAudio: boolean) {
     const clips = []
     const anySolo = st.tracks.some((tr) => tr.solo)
     const silenced = (trackId: string): boolean => {
@@ -92,9 +181,11 @@ export function ExportModal({ onClose }: { onClose: () => void }): JSX.Element {
         start: c.start,
         duration: c.duration,
         inPoint: c.inPoint,
-        volume: silenced(c.trackId) ? 0 : clipVolumeGain(c.volume) * st.masterVolume,
+        volume: silenced(c.trackId) ? 0 : clipVolumeGain(c.volume) * trackVolumeGain(st.tracks.find((x) => x.id === c.trackId)) * st.masterVolume,
         pan: c.pan,
         scale: c.scale,
+        scaleX: c.scaleX ?? 1,
+        scaleY: c.scaleY ?? 1,
         xFrac: c.xFrac,
         yFrac: c.yFrac,
         rotate: c.rotate ?? 0,
@@ -138,10 +229,31 @@ export function ExportModal({ onClose }: { onClose: () => void }): JSX.Element {
           mediaPath: c.type === 'audio' ? c.audioSourcePath || m.audioPath || m.path : m.path,
           audioPath: c.type === 'video' ? m.audioPath : null,
           type: c.type,
-          hasAudio: c.type === 'audio' ? true : c.type === 'video' ? m.hasAudio : false
+          hasAudio: semAudio ? false : c.type === 'audio' ? true : c.type === 'video' ? m.hasAudio : false
         })
       }
     }
+    return clips
+  }
+
+  async function doExport(): Promise<void> {
+    setError('')
+    setDone(null)
+    setStemErr('')
+    setStemFiles([])
+    setPastaFaixas('')
+    const st = useEditor.getState()
+    const duration = st.duration()
+    if (duration <= 0) {
+      setError('Adicione clipes à timeline antes de exportar.')
+      return
+    }
+    if (!outputPath) {
+      setError('Escolha onde salvar o vídeo antes de renderizar.')
+      return
+    }
+
+    const clips = await montaClips(st, false)
 
     setRendering(true)
     setPercent(0)
@@ -150,6 +262,32 @@ export function ExportModal({ onClose }: { onClose: () => void }): JSX.Element {
       if (res.ok) {
         setDone(res.outputPath)
         selfReview(res.outputPath, duration)
+        if (separar) {
+          // Pasta ao lado do MP4: a imagem sem som (cópia do render, sem
+          // reencodar — não renderiza duas vezes) e um WAV por faixa com som.
+          try {
+            const dir = await window.api.exportStemsDir(res.outputPath)
+            setPastaFaixas(dir)
+            const feitos: string[] = []
+            setStemBusy('Separando: vídeo sem áudio…')
+            const semSom = await window.api.exportFreePath(dir, 'Vídeo (sem áudio)', 'mp4')
+            await window.api.exportDropAudio(res.outputPath, semSom, false)
+            feitos.push(semSom)
+            setStemFiles([...feitos])
+            const stems = stemsDeTudo(st)
+            if (stems.length > 0) {
+              setStemBusy('Separando: faixas de áudio…')
+              const ra = await window.api.exportAudioStems({ stems, duration, dir })
+              feitos.push(...ra.files)
+              setStemFiles([...feitos])
+              if (!ra.ok) throw new Error(ra.error || 'Falha ao exportar o áudio.')
+            }
+          } catch (e) {
+            setStemErr('O vídeo foi exportado, mas a separação falhou: ' + (e as Error).message)
+          } finally {
+            setStemBusy('')
+          }
+        }
       } else {
         setError(res.error || 'Falha na exportação.')
       }
@@ -216,6 +354,42 @@ export function ExportModal({ onClose }: { onClose: () => void }): JSX.Element {
         <p className="hint" style={{ marginTop: 6 }}>
           Você pode escolher qualquer disco interno ou HD externo.
         </p>
+        <label
+          style={{
+            display: 'flex',
+            gap: 10,
+            alignItems: 'flex-start',
+            padding: '10px 12px',
+            marginTop: 8,
+            border: '1px solid var(--border)',
+            borderRadius: 8,
+            cursor: 'pointer'
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={separar}
+            disabled={rendering}
+            style={{ marginTop: 3 }}
+            onChange={(e) => {
+              setSeparar(e.target.checked)
+              try {
+                localStorage.setItem('export.separar', e.target.checked ? '1' : '0')
+              } catch {
+                /* sem localStorage: a opção só não é lembrada */
+              }
+            }}
+          />
+          <span>
+            <b>📦 Salvar também as faixas separadas</b>
+            <br />
+            <span style={{ opacity: 0.75, fontSize: 12 }}>
+              Além do MP4 completo, cria ao lado dele a pasta “nome do vídeo - faixas separadas” com a
+              imagem sem som e um WAV para cada faixa (voz, música, som dos vídeos), todos com a mesma
+              duração.
+            </span>
+          </span>
+        </label>
 
         <div className="settings-section">✅ Verificação de qualidade</div>
         <div className="quality-head">
@@ -268,6 +442,60 @@ export function ExportModal({ onClose }: { onClose: () => void }): JSX.Element {
         )}
         {error && <div className="ai-error">{error}</div>}
 
+        <div className="settings-section">Só o áudio — faixas separadas (WAV)</div>
+        <p className="hint" style={{ marginTop: 0 }}>
+          Um arquivo por faixa marcada, com a duração inteira do projeto e cada clipe na posição em que
+          está. Para trabalhar a música ou a narração fora e trazer de volta encaixando em 00:00.
+        </p>
+        {faixasAudio.length === 0 && <p className="hint">Este projeto não tem faixa de áudio.</p>}
+        {faixasAudio.map(({ t, n }) => (
+          <label key={t.id} style={{ display: 'flex', gap: 8, alignItems: 'center', padding: '2px 0' }}>
+            <input
+              type="checkbox"
+              checked={stemSel.has(t.id)}
+              disabled={n === 0 || !!stemBusy}
+              onChange={() =>
+                setStemSel((s) => {
+                  const novo = new Set(s)
+                  if (novo.has(t.id)) novo.delete(t.id)
+                  else novo.add(t.id)
+                  return novo
+                })
+              }
+            />
+            <span>
+              {t.name} <span style={{ opacity: 0.6 }}>— {n} clipe(s)</span>
+            </span>
+          </label>
+        ))}
+        <div style={{ marginTop: 6 }}>
+          <button className="btn" onClick={exportStems} disabled={stemSel.size === 0 || !!stemBusy || rendering}>
+            {stemBusy || `🎵 Exportar ${stemSel.size || ''} faixa(s) de áudio…`}
+          </button>
+        </div>
+        {stemErr && <div className="ai-error">{stemErr}</div>}
+        {stemFiles.length > 0 && (
+          <div className="self-review">
+            <b>✅ Arquivos exportados:</b>
+            {pastaFaixas && (
+              <div>
+                Pasta: {pastaFaixas}{' '}
+                <button className="btn-mini" onClick={() => window.api.showItem(stemFiles[0] || pastaFaixas)}>
+                  Abrir pasta
+                </button>
+              </div>
+            )}
+            {stemFiles.map((f) => (
+              <div key={f}>
+                {f}{' '}
+                <button className="btn-mini" onClick={() => window.api.showItem(f)}>
+                  Mostrar na pasta
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="modal-actions">
           <button className="btn" onClick={onClose} disabled={rendering}>
             Fechar
@@ -277,8 +505,16 @@ export function ExportModal({ onClose }: { onClose: () => void }): JSX.Element {
               ✕ Cancelar
             </button>
           )}
-          <button className="btn btn-primary" onClick={doExport} disabled={rendering || !outputPath}>
-            {rendering ? `Renderizando… ${percent}%` : outputPath ? '⬆ Renderizar MP4' : 'Escolha o destino'}
+          <button className="btn btn-primary" onClick={doExport} disabled={rendering || !!stemBusy || !outputPath}>
+            {stemBusy && !rendering
+              ? stemBusy
+              : rendering
+                ? `Renderizando… ${percent}%`
+                : outputPath
+                  ? separar
+                    ? '⬆ Renderizar MP4 + faixas separadas'
+                    : '⬆ Renderizar MP4'
+                  : 'Escolha o destino'}
           </button>
         </div>
       </div>

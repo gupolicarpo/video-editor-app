@@ -53,6 +53,9 @@ export default function App(): JSX.Element {
       } else if (e.code === 'Space') {
         e.preventDefault()
         setPlaying(!isPlaying)
+      } else if (ctrl && e.key.toLowerCase() === 'l') {
+        e.preventDefault()
+        useEditor.getState().toggleLockSelection()
       } else if (ctrl && e.key.toLowerCase() === 'g') {
         e.preventDefault()
         if (e.shiftKey) useEditor.getState().ungroupSelection()
@@ -197,12 +200,23 @@ export default function App(): JSX.Element {
           /* buffered pode lançar durante troca de src */
         }
         if (el.readyState < 3 || ahead < 0.3) {
-          const nome = decodeURIComponent((el.currentSrc || el.src).split(/[\/]/).pop() || '').slice(0, 40)
-          fome.push(`${el.tagName.toLowerCase()} rs=${el.readyState} ahead=${ahead === Infinity ? '?' : ahead.toFixed(2)}s ${nome}`)
+          // decodifica ANTES de separar: na URL as barras do caminho vêm como %5C
+          let caminho = el.currentSrc || el.src
+          try {
+            caminho = decodeURIComponent(caminho)
+          } catch {
+            /* URL malformada: usa como está */
+          }
+          const nome = caminho.replace(/\\/g, '/').split('/').pop()?.slice(-44) ?? ''
+          fome.push(
+            `${el.tagName.toLowerCase()} rs=${el.readyState} ns=${el.networkState} t=${el.currentTime.toFixed(1)} seeking=${el.seeking} err=${el.error ? el.error.code : '-'} ahead=${ahead === Infinity ? '?' : ahead.toFixed(2)}s ${nome}`
+          )
         }
       }
       if (fome.length) {
-        void window.api.perfLog(`fome ${fome.length} | playhead=${st.playhead.toFixed(1)} | ${fome.slice(0, 4).join(' ; ')}`)
+        void window.api.perfLog(
+          `fome ${fome.length} | playhead=${st.playhead.toFixed(1)} elementos=${document.querySelectorAll('video,audio').length} | ${fome.slice(0, 4).join(' ; ')}`
+        )
       }
       if (perdidos > 20) {
         void window.api.perfLog(

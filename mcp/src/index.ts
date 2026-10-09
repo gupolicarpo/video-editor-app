@@ -26,7 +26,7 @@ const fail = (text: string) => ({ content: [{ type: 'text' as const, text }], is
 function summary(p: ProjectData): string {
   const lines: string[] = []
   lines.push(`Projeto ${p.projectW}x${p.projectH} @ ${p.projectFps}fps · duração ${durationOf(p).toFixed(2)}s`)
-  lines.push(`Faixas (de cima p/ baixo): ${p.tracks.map((t) => `${t.name}[${t.id}]`).join(', ')}`)
+  lines.push(`Faixas (de cima p/ baixo): ${p.tracks.map((t) => `${t.name}[${t.id}]${t.volume !== undefined && t.volume !== 1 ? ` vol ${Math.round(t.volume * 100)}%` : ''}`).join(', ')}`)
   lines.push(`Mídia: ${p.media.length ? p.media.map((m) => `${m.name}[${m.id}] ${m.type} ${m.duration.toFixed(1)}s`).join('; ') : '(nenhuma)'}`)
   if (p.clips.length === 0) lines.push('Clipes: (nenhum)')
   else {
@@ -36,6 +36,7 @@ function summary(p: ProjectData): string {
       const extra = [
         c.transition ? `transição:${c.transition.type}` : '',
         c.scale !== 1 ? `escala:${Math.round(c.scale * 100)}%` : '',
+        (c.scaleX ?? 1) !== 1 || (c.scaleY ?? 1) !== 1 ? `esticar:${Math.round((c.scaleX ?? 1) * 100)}x${Math.round((c.scaleY ?? 1) * 100)}%` : '',
         c.opacity !== 1 ? `opac:${Math.round(c.opacity * 100)}%` : ''
       ].filter(Boolean).join(' ')
       lines.push(`  [${c.id}] ${label} faixa:${c.trackId} ${c.start.toFixed(2)}→${(c.start + c.duration).toFixed(2)}s ${extra}`)
@@ -131,6 +132,32 @@ server.registerTool(
   }
 )
 
+server.registerTool(
+  'set_track',
+  {
+    title: 'Ajustar faixa',
+    description: 'Ajusta o volume (0..2, 1 = 100%), mudo, solo e/ou trava de uma faixa. Só os campos informados mudam.',
+    inputSchema: {
+      trackId: z.string(),
+      volume: z.number().min(0).max(2).optional(),
+      muted: z.boolean().optional(),
+      solo: z.boolean().optional(),
+      locked: z.boolean().optional()
+    }
+  },
+  async ({ trackId, volume, muted, solo, locked }) => {
+    const p = loadProject()
+    const track = p.tracks.find((t) => t.id === trackId)
+    if (!track) return fail(`Faixa não encontrada: ${trackId}`)
+    if (volume !== undefined) track.volume = volume
+    if (muted !== undefined) track.muted = muted
+    if (solo !== undefined) track.solo = solo
+    if (locked !== undefined) track.locked = locked
+    saveProject(p)
+    return ok(`Faixa [${track.id}] ${track.name}: vol ${Math.round((track.volume ?? 1) * 100)}%${track.muted ? ' mudo' : ''}${track.solo ? ' solo' : ''}${track.locked ? ' travada' : ''}`)
+  }
+)
+
 // ---- clips ----
 server.registerTool(
   'add_clip',
@@ -145,6 +172,8 @@ server.registerTool(
       inPoint: z.number().optional(),
       duration: z.number().optional(),
       scale: z.number().optional(),
+      scaleX: z.number().min(0.1).max(4).optional().describe('Largura/altura independentes (multiplica scale; 1 = normal)'),
+      scaleY: z.number().min(0.1).max(4).optional().describe('Largura/altura independentes (multiplica scale; 1 = normal)'),
       xFrac: z.number().optional(),
       yFrac: z.number().optional(),
       rotate: z.number().optional(), // giro fixo em graus (0..360)
@@ -233,7 +262,7 @@ server.registerTool(
   {
     title: 'Editar clipe',
     description:
-      'Altera propriedades de um clipe existente (posição, tamanho, cor, fade, velocidade, volume, recorte de bordas — fração removida de cada lado, etc.).',
+      'Altera propriedades de um clipe existente (posição, tamanho, largura/altura independentes, cor, fade, velocidade, volume, recorte de bordas — fração removida de cada lado, etc.).',
     inputSchema: {
       clipId: z.string(),
       mediaId: z.string().optional().describe('Trocar a mídia que o clipe usa (ex: versão melhorada).'),

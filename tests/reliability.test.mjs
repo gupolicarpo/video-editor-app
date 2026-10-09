@@ -87,6 +87,8 @@ test('render, MCP parity and autosave recovery', async () => {
     const engine = await bundle(join(root, 'src', 'main', 'ffmpeg.ts'), join(work, 'ffmpeg.mjs'))
     const audio = await bundle(join(root, 'src', 'shared', 'audio.ts'), join(work, 'audio.mjs'))
     assert.equal(audio.clipVolumeGain(1), 1)
+    assert.equal(audio.trackVolumeGain(undefined), 1)
+    assert.equal(audio.trackVolumeGain({ volume: 0 }), 0)
     assert.ok(Math.abs(audio.clipVolumeGain(2) - Math.sqrt(10)) < 0.001, '200% must mean +10 dB')
     const missingProgress = []
     const missingResult = await engine.renderTimeline({
@@ -130,6 +132,22 @@ test('render, MCP parity and autosave recovery', async () => {
     assert.equal(meta.width, 64)
     assert.equal(meta.height, 64)
     assert.ok(meta.duration > 1.5, `unexpected render duration: ${meta.duration}`)
+
+    // Independent width stretch: scale 0.5 x scaleX 2 fills the width, height stays a half-height band.
+    const stretched = join(work, 'stretch.mp4')
+    const stretchResult = await engine.renderTimeline({
+      outputPath: stretched,
+      width: 64,
+      height: 64,
+      fps: 10,
+      duration: 1,
+      clips: [baseClip({ id: 'st', mediaPath: red, scale: 0.5, scaleX: 2, fit: 'fill' })]
+    }, () => {})
+    assert.equal(stretchResult.ok, true, stretchResult.error)
+    const pixelAt = async (crop) =>
+      (await runStdout(ffmpeg, ['-v', 'error', '-i', stretched, '-vf', `format=gray,${crop}`, '-frames:v', '1', '-f', 'rawvideo', '-'])).charCodeAt(0)
+    assert.ok((await pixelAt('crop=1:1:2:32')) > 50, 'scaleX did not stretch the clip to the left edge')
+    assert.ok((await pixelAt('crop=1:1:32:4')) < 30, 'area above the stretched band should stay black')
 
     // NVIDIA/OBS-style recordings can contain separate game + microphone
     // streams. Chromium plays only the first one, so verify that preparation
@@ -351,6 +369,11 @@ test('render, MCP parity and autosave recovery', async () => {
       mask: 'circle'
     })
     assert.equal(mapped.volume, 0)
+    const gained = mcpRender.commonRenderProps(
+      { ...project, tracks: [{ id: 'v1', kind: 'video', name: 'V', volume: 0.5 }] },
+      { ...baseClip({ mediaPath: undefined }), mediaId: 'm1', trackId: 'v1', volume: 1 }
+    )
+    assert.equal(gained.volume, 0.5)
     assert.deepEqual(mapped.anim, { in: 'fade', inDur: 0.4 })
     assert.equal(mapped.mask, 'circle')
 

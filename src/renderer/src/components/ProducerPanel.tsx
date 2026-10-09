@@ -5,6 +5,7 @@ import { rankProviders, detectRealFace } from '../ai/scoring'
 import type { ProviderScore } from '../ai/scoring'
 import { LipSyncPanel } from './LipSyncPanel'
 import { KlingPanel } from './KlingPanel'
+import { HiggsfieldPanel } from './HiggsfieldPanel'
 import { RemakePanel } from './RemakePanel'
 import { useEditor } from '../store'
 
@@ -79,6 +80,9 @@ export function ProducerPanel({ onOpenSettings }: { onOpenSettings: () => void }
 
   return (
     <div className="producer-panel">
+      <HiggsfieldPanel onOpenSettings={onOpenSettings} />
+      <hr className="producer-sep" />
+
       <div className="insp-section">🤖 Produtor IA</div>
       <p className="hint" style={{ marginTop: -4 }}>
         Diga o que você quer e eu escolho a melhor ferramenta (qualidade × custo × se aceita seu rosto), com

@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { nanoid } from 'nanoid'
 import type { Clip, Marker, MediaItem, ProjectData, TextConfig, Track } from './types'
 import { defaultEffect, CAMERA_MOTIONS } from './motion'
+import { closeGaps } from './rippleTrim'
 
 interface Snapshot {
   media: MediaItem[]
@@ -83,12 +84,14 @@ interface EditorState extends Snapshot {
   selectOnly: (id: string) => void
   groupSelection: () => void
   ungroupSelection: () => void
+  toggleLockSelection: () => void
   copySelection: () => void
   pasteAtPlayhead: () => void
   nudgeSelected: (deltaSec: number) => void
   removeSelected: () => void
   removeSelectedKeepGap: () => void
   toggleTrackFlag: (trackId: string, flag: 'muted' | 'solo' | 'locked') => void
+  setTrackVolume: (trackId: string, volume: number) => void
   rippleDeleteSelected: () => void
   cutSourceRanges: (clipId: string, ranges: Array<{ start: number; end: number }>) => number
   addMarkerAtPlayhead: () => void
@@ -283,9 +286,24 @@ export const useEditor = create<EditorState>((set, get) => ({
     const media = (data.media || []).map((m) =>
       m.type === 'image' && (!m.duration || m.duration < 0.5) ? { ...m, duration: 5 } : m
     )
+    // Conserta projetos que já ficaram com audioSourcePath órfão (mídia
+    // relocalizada antes desta correção): se o caminho do clipe não é o de
+    // nenhuma mídia, mas a mídia do clipe tem o MESMO nome de arquivo em outro
+    // lugar, o arquivo foi movido — aponta para onde ele está agora.
+    const nomeDe = (x: string): string => x.replace(/\\/g, '/').split('/').pop()!.toLowerCase()
+    const caminhos = new Set(media.map((m) => m.path.toLowerCase()))
+    let consertou = false
     const clips = (data.clips || []).map((c) => {
-      const b = baseClip(c)
-      if (b.type === 'image' && b.duration < 0.3) return { ...b, duration: 5, inPoint: 0 }
+      let b = baseClip(c)
+      if (b.type === 'image' && b.duration < 0.3) b = { ...b, duration: 5, inPoint: 0 }
+      const asp = b.audioSourcePath
+      if (asp && !caminhos.has(asp.toLowerCase())) {
+        const m = media.find((x) => x.id === b.mediaId)
+        if (m && nomeDe(m.path) === nomeDe(asp)) {
+          b = { ...b, audioSourcePath: m.path }
+          consertou = true
+        }
+      }
       return b
     })
     const current = get()
@@ -303,7 +321,8 @@ export const useEditor = create<EditorState>((set, get) => ({
       selectedClipIds: [],
       _past: preserveUndo ? [...current._past, snapshot(current)].slice(-60) : [],
       _future: [],
-      dirty: false
+      // se consertou algum caminho, marca para o autosave gravar o projeto já corrigido
+      dirty: consertou
     })
   },
 
@@ -440,10 +459,30 @@ export const useEditor = create<EditorState>((set, get) => ({
   // the user re-import and re-place every clip.
   relinkMedia: (mediaId, newPath) => {
     get().commit()
-    set((s) => ({
-      media: s.media.map((m) => (m.id === mediaId ? { ...m, path: newPath, editProxyPath: null } : m)),
-      dirty: true
-    }))
+    set((s) => {
+      const antigo = s.media.find((m) => m.id === mediaId)?.path
+      const igual = (a?: string | null): boolean => !!a && !!antigo && a.toLowerCase() === antigo.toLowerCase()
+      return {
+        media: s.media.map((m) =>
+          m.id === mediaId
+            ? {
+                ...m,
+                path: newPath,
+                editProxyPath: null,
+                // áudio embutido lido direto do próprio arquivo: acompanha a mudança
+                audioPath: igual(m.audioPath) ? newPath : m.audioPath,
+                audioPaths: m.audioPaths ? m.audioPaths.map((a) => (igual(a) ? newPath : a)) : m.audioPaths
+              }
+            : m
+        ),
+        // Um áudio SEPARADO do vídeo guarda o caminho do arquivo no próprio clipe
+        // (audioSourcePath). Relocalizar só a mídia deixava esses clipes apontando
+        // para o lugar antigo: a biblioteca não mostrava nada faltando e a
+        // exportação recusava por arquivo ausente.
+        clips: s.clips.map((c) => (igual(c.audioSourcePath) ? { ...c, audioSourcePath: newPath } : c)),
+        dirty: true
+      }
+    })
   },
 
   removeMedia: (id) => {
@@ -772,6 +811,18 @@ export const useEditor = create<EditorState>((set, get) => ({
     const groupId = nanoid(6)
     set((st) => ({ clips: st.clips.map((c) => (ids.has(c.id) ? { ...c, groupId } : c)) }))
   },
+  // Trava/destrava a seleção na posição. Se houver qualquer clipe solto na
+  // seleção, trava todos; se todos já estão travados, destrava.
+  toggleLockSelection: () => {
+    const s = get()
+    const ids = new Set(s.selectedClipIds.length ? s.selectedClipIds : s.selectedClipId ? [s.selectedClipId] : [])
+    if (ids.size === 0) return
+    const travar = s.clips.some((c) => ids.has(c.id) && !c.locked)
+    s.commit()
+    set((st) => ({
+      clips: st.clips.map((c) => (ids.has(c.id) ? { ...c, locked: travar ? true : undefined } : c))
+    }))
+  },
   ungroupSelection: () => {
     const s = get()
     const grupos = new Set(
@@ -857,6 +908,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         id: nanoid(8),
         trackId,
         groupId: grupoDe(clip.groupId),
+        locked: undefined,
         start: Math.max(0, clip.start + shift)
       }))
     if (pasted.length === 0) return
@@ -874,7 +926,9 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (ids.length === 0) return
     s.commitThrottled()
     set((st) => ({
-      clips: st.clips.map((c) => (ids.includes(c.id) ? { ...c, start: Math.max(0, c.start + deltaSec) } : c)),
+      clips: st.clips.map((c) =>
+        ids.includes(c.id) && !c.locked ? { ...c, start: Math.max(0, c.start + deltaSec) } : c
+      ),
       dirty: true
     }))
   },
@@ -906,6 +960,12 @@ export const useEditor = create<EditorState>((set, get) => ({
     }))
   },
 
+  setTrackVolume: (trackId, volume) => {
+    set((s) => ({
+      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, volume: Math.max(0, Math.min(2, volume)) } : t))
+    }))
+  },
+
   // Delete the selection and close the gaps: clips on the same track that come
   // after each removed clip shift left by its duration.
   rippleDeleteSelected: () => {
@@ -914,15 +974,13 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (ids.size === 0) return
     s.commit()
     set((st) => {
-      const removed = st.clips.filter((c) => ids.has(c.id)).sort((a, b) => b.start - a.start)
-      let clips = st.clips.filter((c) => !ids.has(c.id))
-      for (const r of removed) {
-        clips = clips.map((c) =>
-          c.trackId === r.trackId && c.start >= r.start + r.duration - 0.001
-            ? { ...c, start: Math.max(0, c.start - r.duration) }
-            : c
-        )
-      }
+      const removed = st.clips.filter((c) => ids.has(c.id))
+      // closeGaps puxa os seguintes da mesma faixa e para na primeira seção
+      // travada (clip.locked) — ela e o que vem depois ficam onde estão.
+      const clips = closeGaps(
+        st.clips.filter((c) => !ids.has(c.id)),
+        removed.map((r) => ({ trackId: r.trackId, start: r.start, end: r.start + r.duration }))
+      )
       return { clips, selectedClipId: null, selectedClipIds: [] }
     })
   },
@@ -970,14 +1028,12 @@ export const useEditor = create<EditorState>((set, get) => ({
     const shift = clip.duration - newTotal
     const removed = shift * clip.speed
     set((st) => ({
-      clips: st.clips
-        .filter((c) => c.id !== clipId)
-        .map((c) =>
-          c.trackId === clip.trackId && c.start >= clip.start + clip.duration - 0.001
-            ? { ...c, start: Math.max(0, c.start - shift) }
-            : c
-        )
-        .concat(made),
+      clips: closeGaps(
+        st.clips.filter((c) => c.id !== clipId),
+        shift > 0
+          ? [{ trackId: clip.trackId, start: clip.start + clip.duration - shift, end: clip.start + clip.duration }]
+          : []
+      ).concat(made),
       selectedClipId: made[0].id,
       selectedClipIds: made.map((c) => c.id)
     }))

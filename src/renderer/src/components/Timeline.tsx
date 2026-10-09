@@ -2,6 +2,7 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useEditor } from '../store'
 import type { Clip } from '../types'
 import { fmtTime } from '../util'
+import { trackVolumeGain } from '../../../shared/audio'
 import { getThumbnail } from '../mediaTools'
 import { findRippleFollowers } from '../rippleTrim'
 import { applyTrimRipple, clampTrimDelta, trimPatch } from '../groupTrim'
@@ -63,10 +64,16 @@ export function Timeline(): JSX.Element {
   const removeSelectedKeepGap = useEditor((s) => s.removeSelectedKeepGap)
   const groupSelection = useEditor((s) => s.groupSelection)
   const ungroupSelection = useEditor((s) => s.ungroupSelection)
+  const toggleLockSelection = useEditor((s) => s.toggleLockSelection)
+  const selecaoTravada = useEditor(
+    (s) => s.selectedClipIds.length > 0 && s.selectedClipIds.every((id) => !!s.clips.find((c) => c.id === id)?.locked)
+  )
   const temGrupoNaSelecao = useEditor((s) =>
     s.clips.some((c) => !!c.groupId && s.selectedClipIds.includes(c.id))
   )
   const toggleTrackFlag = useEditor((s) => s.toggleTrackFlag)
+  const setTrackVolume = useEditor((s) => s.setTrackVolume)
+  const commitThrottled = useEditor((s) => s.commitThrottled)
   const selectedTrackId = useEditor((s) => s.selectedTrackId)
   const selectTrack = useEditor((s) => s.selectTrack)
   const markers = useEditor((s) => s.markers)
@@ -224,6 +231,14 @@ export function Timeline(): JSX.Element {
         >
           ✂🔗 Desagrupar
         </button>
+        <button
+          className={selecaoTravada ? 'btn-mini on' : 'btn-mini'}
+          onClick={toggleLockSelection}
+          disabled={selectedClipIds.length === 0}
+          title="Travar na posição (Ctrl+L): os clipes selecionados não são arrastados nem aparados, e apagar um trecho antes deles não os puxa. Clique de novo para destravar."
+        >
+          {selecaoTravada ? '🔓 Destravar' : '🔒 Travar'}
+        </button>
         <span className="sep" />
         <button
           className="btn-mini"
@@ -290,7 +305,12 @@ export function Timeline(): JSX.Element {
               onClick={() => selectTrack(t.id)}
               title="Clique para escolher esta faixa como destino das gravações"
             >
-              <span className="track-name">{t.name}</span>
+              <span
+                className="track-name"
+                title={t.volume !== undefined && t.volume !== 1 ? `${t.name} · vol ${Math.round(t.volume * 100)}%` : t.name}
+              >
+                {t.name}
+              </span>
               <span className="track-flags">
                 <button
                   className={`track-flag ${t.muted ? 'on' : ''}`}
@@ -314,6 +334,30 @@ export function Timeline(): JSX.Element {
                   🔒
                 </button>
               </span>
+              {trackHeight >= 46 && (
+                <input
+                  type="range"
+                  className="track-vol"
+                  min={0}
+                  max={2}
+                  step={0.01}
+                  value={t.volume ?? 1}
+                  title={`Volume da faixa ${Math.round((t.volume ?? 1) * 100)}% (${
+                    trackVolumeGain(t) > 0 ? (20 * Math.log10(trackVolumeGain(t))).toFixed(1) : '-∞'
+                  } dB) — duplo-clique = 100%`}
+                  onClick={(e) => e.stopPropagation()}
+                  onMouseDown={(e) => {
+                    e.stopPropagation()
+                    commitThrottled()
+                  }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onChange={(e) => setTrackVolume(t.id, Number(e.target.value))}
+                  onDoubleClick={() => {
+                    commitThrottled()
+                    setTrackVolume(t.id, 1)
+                  }}
+                />
+              )}
               {tracks.length > 1 && (
                 <button
                   className="track-del"
@@ -488,7 +532,8 @@ const ClipBox = memo(function ClipBox({
     // e o arrasto precisa enxergar essa seleção já no primeiro clique.
     const st0 = useEditor.getState()
     const inGroup = st0.selectedClipIds.length > 1 && st0.selectedClipIds.includes(clip.id)
-    if (locked) return
+    // faixa travada OU clipe travado: seleciona, mas não arrasta nem apara
+    if (locked || clip.locked) return
     useEditor.getState().commit()
     const startX = e.clientX
     const orig = { start: clip.start, duration: clip.duration, inPoint: clip.inPoint, trackId: clip.trackId }
@@ -507,7 +552,11 @@ const ClipBox = memo(function ClipBox({
       !!clip.groupId &&
       st0.selectedClipIds.every((id) => st0.clips.find((c) => c.id === id)?.groupId === clip.groupId)
     const trimIds = (inGroup && !(mode !== 'move' && soUmGrupo) ? st0.selectedClipIds : [clip.id]).filter(
-      (id) => id === clip.id || !trackLocked(st0.clips.find((c) => c.id === id)?.trackId ?? '')
+      (id) => {
+        if (id === clip.id) return true
+        const o = st0.clips.find((c) => c.id === id)
+        return !o?.locked && !trackLocked(o?.trackId ?? '')
+      }
     )
     const trimOrig = new Map(
       trimIds.map((id) => {
@@ -529,7 +578,10 @@ const ClipBox = memo(function ClipBox({
     )
     let finalDelta = 0
     // Group drag: remember the original start of every selected clip.
-    const groupIds = inGroup ? st0.selectedClipIds.filter((id) => id !== clip.id) : []
+    // membros travados da seleção ficam onde estão
+    const groupIds = inGroup
+      ? st0.selectedClipIds.filter((id) => id !== clip.id && !st0.clips.find((c) => c.id === id)?.locked)
+      : []
     // Remember each group member's track too, not just its start — moving a
     // multi-selection to another track needs the original track to offset from.
     const groupOrig = new Map(
@@ -624,7 +676,7 @@ const ClipBox = memo(function ClipBox({
 
   return (
     <div
-      className={`clip ${clip.type} ${selected ? 'selected' : ''} ${dimmed ? 'dimmed' : ''} ${locked ? 'locked' : ''} ${clip.groupId ? 'grouped' : ''}`}
+      className={`clip ${clip.type} ${selected ? 'selected' : ''} ${dimmed ? 'dimmed' : ''} ${locked || clip.locked ? 'locked' : ''} ${clip.groupId ? 'grouped' : ''} ${clip.locked ? 'pinned' : ''}`}
       style={{ left: clip.start * pps, width: Math.max(6, clip.duration * pps), top: 4, height: trackHeight - 8 }}
       onMouseDown={(e) => startDrag('move', e)}
       onClick={(e) => e.stopPropagation()}
@@ -653,6 +705,7 @@ const ClipBox = memo(function ClipBox({
       )}
       <div className="trim-handle left" onMouseDown={(e) => startDrag('trim-left', e)} />
       <div className="clip-label">
+        {clip.locked ? '🔒 ' : ''}
         {clip.groupId ? '🔗 ' : ''}
         {clip.type === 'text' ? `T  ${clip.text?.content?.split('\n')[0] || 'Texto'}` : media?.name || clip.type}
       </div>

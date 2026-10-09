@@ -1,3 +1,4 @@
+import { travaAspecto } from '../crop'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useEditor } from '../store'
 import type { Clip, MediaItem } from '../types'
@@ -7,7 +8,7 @@ import { computeMotion } from '../motion'
 import { computeAnim, clipPathOf } from '../animations'
 import { maskClipPath } from '../masks'
 import { LOOKS, getLook, lookCss, lookFilterId, lookMatrix } from '../../../shared/looks'
-import { clipVolumeGain } from '../../../shared/audio'
+import { clipVolumeGain, trackVolumeGain } from '../../../shared/audio'
 import { measureTextBox } from '../textRender'
 
 type MediaEl = HTMLVideoElement | HTMLAudioElement | HTMLImageElement
@@ -124,18 +125,30 @@ function LookFilterDefs(): JSX.Element {
 // (ver proximoId em sync) — o custo era o seek simultâneo, não a janela em si.
 const MOUNT_WINDOW = 2.5
 
+// Janela de MONTAGEM (elemento existe no DOM), bem mais larga que a de
+// pré-carga acima. Montar o projeto inteiro resolveu o abre-e-fecha de
+// arquivos, mas num projeto de 217 clipes deixou 175 <video> + 74 <audio>
+// vivos ao mesmo tempo, e o registro do usuário passou a mostrar o vídeo ATIVO
+// parado em readyState=1 (só cabeçalho, nunca recebe dados) com o play
+// rodando. ±30 s mantém poucas dezenas de elementos e ainda cria cada um
+// muito antes de ser usado — sem voltar ao abre-e-fecha da janela de 2,5 s.
+const MOUNT_FAR = 30
+
 export function Preview(): JSX.Element {
   const clips = useEditor((s) => s.clips)
   const media = useEditor((s) => s.media)
   const projectW = useEditor((s) => s.projectW)
   const projectH = useEditor((s) => s.projectH)
   const masterVolume = useEditor((s) => s.masterVolume)
+  const tracks = useEditor((s) => s.tracks)
   const isPlaying = useEditor((s) => s.isPlaying)
   const setPlaying = useEditor((s) => s.setPlaying)
   const selectedClipId = useEditor((s) => s.selectedClipId)
   const select = useEditor((s) => s.select)
 
   const refs = useRef<Map<string, MediaEl>>(new Map())
+  // vigia de vídeo sem dado: clipId -> { desde, chutes }
+  const semDado = useRef<Map<string, { desde: number; chutes: number }>>(new Map())
   const proxyAudioRefs = useRef<Map<string, HTMLAudioElement>>(new Map())
   const audioContextRef = useRef<AudioContext | null>(null)
   const audioBoosts = useRef<
@@ -144,6 +157,31 @@ export function Preview(): JSX.Element {
   const rafRef = useRef<number>(0)
   const lastTs = useRef<number>(0)
   const stageRef = useRef<HTMLDivElement>(null)
+  // Tamanho do palco em px, SEMPRE na proporção do projeto. O CSS
+  // (height:100% + aspect-ratio + max-width) perdia a proporção quando a área
+  // do preview era mais alta que larga: medido 1,27 em vez de 1,78 numa janela
+  // 1300×1000. Com o palco fora da proporção, clipes recortados (object-fit:
+  // fill) e posições apareciam deformados no preview e certos no export — o
+  // usuário "corrigia" a deformação à mão e o arquivo final saía deformado.
+  const [stageSize, setStageSize] = useState<{ w: number; h: number } | null>(null)
+  useEffect(() => {
+    const wrap = stageRef.current?.parentElement
+    if (!wrap) return
+    const ratio = projectW / projectH
+    const medir = (): void => {
+      const cs = getComputedStyle(wrap)
+      const availW = wrap.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+      const availH = wrap.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)
+      if (availW <= 0 || availH <= 0) return
+      const w = Math.floor(Math.min(availW, availH * ratio))
+      const h = Math.floor(w / ratio)
+      setStageSize((prev) => (prev && prev.w === w && prev.h === h ? prev : { w, h }))
+    }
+    medir()
+    const ro = new ResizeObserver(medir)
+    ro.observe(wrap)
+    return () => ro.disconnect()
+  }, [projectW, projectH])
   const [stageH, setStageH] = useState(360)
   const [cropMode, setCropMode] = useState(false)
 
@@ -247,6 +285,7 @@ export function Preview(): JSX.Element {
     const cobre = (c: Clip): boolean => {
       if (c.opacity * fadeFactor(c, t) < 0.999) return false
       if (c.scale < 1 || Math.abs(c.xFrac) > 0.005 || Math.abs(c.yFrac) > 0.005) return false
+      if ((c.scaleX ?? 1) < 1 || (c.scaleY ?? 1) < 1) return false
       // qualquer coisa que mexa na forma ou no alfa da caixa: não confiar
       if (c.rotate || c.mask || c.anim || c.transition || (c.effects && c.effects.length)) return false
       if (hasCrop(c)) return false
@@ -280,6 +319,7 @@ export function Preview(): JSX.Element {
       if (!tr) return false
       return !!tr.muted || (anySolo && !tr.solo)
     }
+    const trackGainOf = (id: string): number => trackVolumeGain(st.tracks.find((x) => x.id === id))
     // ENTREGA ENTRE CLIPES. Um <video> visível sem quadro decodificado pinta
     // transparente, e o fundo preto do palco aparece — era o "preto em várias
     // partes" durante o play, um piscão a cada corte. Antes de mexer em
@@ -330,7 +370,7 @@ export function Preview(): JSX.Element {
         // o orçamento de decodificação. Coberto mas audível: só esconde — pausar
         // mataria o som, e um <audio> separado lendo o MP4 original picotava.
         const silencioso =
-          trackSilenced(clip.trackId) || clipVolumeGain(clip.volume) * st.masterVolume * audioGain(clip, t) <= 0
+          trackSilenced(clip.trackId) || clipVolumeGain(clip.volume) * trackGainOf(clip.trackId) * st.masterVolume * audioGain(clip, t) <= 0
         const pausaCoberto = coberto && (!!proxyAudio || silencioso)
         // Só revela quando há quadro para mostrar. Enquanto o decode não chega,
         // o clipe anterior continua na tela (ver podeEsconder).
@@ -357,9 +397,32 @@ export function Preview(): JSX.Element {
           if (av.playbackRate !== clip.speed) av.playbackRate = clip.speed
           const volume = trackSilenced(clip.trackId)
             ? 0
-            : clipVolumeGain(clip.volume) * st.masterVolume * audioGain(clip, t)
+            : clipVolumeGain(clip.volume) * trackGainOf(clip.trackId) * st.masterVolume * audioGain(clip, t)
           if (proxyAudio) av.volume = 0
           else setPreviewAudio(av, volume, clip.pan)
+          // VIGIA. Se o vídeo ativo está tocando mas não sai de readyState<2
+          // (sem quadro), o pipeline do Chromium ficou parado: a agulha anda,
+          // o som segue e a imagem congela. Um seek para a posição certa
+          // reacorda o pipeline; se 2 s depois continuar parado, recarrega o
+          // elemento. Vale inclusive para o vídeo-relógio (master).
+          if (el.tagName === 'VIDEO' && playing && !pausaCoberto) {
+            if (av.readyState < 2 && !av.seeking) {
+              const agora = performance.now()
+              const w = semDado.current.get(clip.id) ?? { desde: agora, chutes: 0 }
+              semDado.current.set(clip.id, w)
+              const parado = agora - w.desde
+              if ((w.chutes === 0 && parado > 700) || (w.chutes === 1 && parado > 2700)) {
+                w.chutes++
+                void window.api.perfLog(
+                  `vigia chute${w.chutes} | playhead=${t.toFixed(1)} rs=${av.readyState} ns=${av.networkState} t=${av.currentTime.toFixed(1)} alvo=${desired.toFixed(1)} err=${av.error ? av.error.code : '-'} elementos=${document.querySelectorAll('video,audio').length}`
+                )
+                if (w.chutes === 2) av.load()
+                av.currentTime = desired
+              }
+            } else if (av.readyState >= 2) {
+              semDado.current.delete(clip.id)
+            }
+          }
           if (playing && !pausaCoberto && av.paused) av.play().catch(() => {})
           if ((!playing || pausaCoberto) && !av.paused) av.pause()
           if (proxyAudio) {
@@ -415,8 +478,18 @@ export function Preview(): JSX.Element {
       )
       if (!actives.length) return null
       actives.sort((a, b) => st.trackOrder(a.trackId) - st.trackOrder(b.trackId))
-      return actives[0]
+      // O relógio só pode ser um vídeo que está ANDANDO. A oclusão pausa o
+      // vídeo coberto e mudo; usá-lo como relógio congelava a agulha para
+      // sempre (medido: agulha parada em 773,6 s com um clipe da faixa de cima
+      // sobre o de baixo, enquanto o de cima seguia tocando sozinho).
+      return (
+        actives.find((c) => {
+          const e = refs.current.get(c.id) as HTMLVideoElement | undefined
+          return !!e && !e.paused && e.readyState >= 2 && !e.seeking
+        }) ?? null
+      )
     }
+    let semAvanco = 0
     const tick = (now: number) => {
       const dt = (now - lastTs.current) / 1000
       lastTs.current = now
@@ -430,6 +503,15 @@ export function Preview(): JSX.Element {
           // Follow the element unless it's wildly off (fresh mount mid-scrub).
           if (Math.abs(mediaT - st.playhead) < 1.5) next = Math.max(st.playhead, mediaT)
         }
+      }
+      // Rede de segurança: aconteça o que acontecer com o vídeo-relógio, a
+      // agulha não fica parada com o play ligado. Depois de 0,25 s sem avançar,
+      // volta ao relógio de parede.
+      if (next <= st.playhead + 1e-4) {
+        semAvanco += dt
+        if (semAvanco > 0.25) next = st.playhead + dt
+      } else {
+        semAvanco = 0
       }
       // Loop range (keys I/O): jump back to loopIn when passing loopOut.
       if (st.loopIn !== null && st.loopOut !== null && st.loopOut > st.loopIn && next >= st.loopOut) {
@@ -470,7 +552,7 @@ export function Preview(): JSX.Element {
   useEffect(() => {
     if (!isPlaying) sync(settled, false)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settled, clips, masterVolume, isPlaying])
+  }, [settled, clips, masterVolume, isPlaying, tracks])
 
   const mountT = isPlaying ? playhead : settled
   const nearPlayhead = (c: Clip): boolean =>
@@ -484,11 +566,13 @@ export function Preview(): JSX.Element {
   // thread principal esperava 1,1 s por quadro (WaitForCommitCompletion).
   // Agora cada clipe tem seu elemento durante toda a sessão; longe da agulha
   // ele fica pausado com preload=metadata (só o demuxer aberto, sem decoder).
+  const montado = (c: Clip): boolean =>
+    mountT >= c.start - MOUNT_FAR && mountT <= c.start + c.duration + MOUNT_FAR
   const visual = clips
-    .filter((c) => c.type === 'video' || c.type === 'image' || c.type === 'text')
+    .filter((c) => (c.type === 'video' || c.type === 'image' || c.type === 'text') && montado(c))
     .map((c) => ({ c, order: useEditor.getState().trackOrder(c.trackId) }))
     .sort((a, b) => a.order - b.order || a.c.start - b.c.start)
-  const audioClips = clips.filter((c) => c.type === 'audio')
+  const audioClips = clips.filter((c) => c.type === 'audio' && montado(c))
   // TODO vídeo toca o som por um <audio> irmão, e o <video> fica sempre mudo.
   // Antes só as gravações multifaixa (audioPath) faziam isso. Separar som de
   // imagem é o que permite PAUSAR o <video> de um clipe coberto (ver oclusão em
@@ -499,7 +583,9 @@ export function Preview(): JSX.Element {
   // chegar ao som — 6 deles em paralelo (dezenas de MB/s) deixaram o
   // decodificador de áudio sem dado e o som saiu picotado. O vídeo toca o
   // próprio som; o que está coberto e audível continua tocando, só escondido.
-  const videoAudioClips = clips.filter((c) => c.type === 'video' && !!mediaById(c.mediaId)?.audioPath)
+  const videoAudioClips = clips.filter(
+    (c) => c.type === 'video' && montado(c) && !!mediaById(c.mediaId)?.audioPath
+  )
 
   // Ref callbacks must be IDENTITY-STABLE per clip. An inline `(el) => ...` is a
   // new function every render, and React then detaches/reattaches the ref each
@@ -591,7 +677,11 @@ export function Preview(): JSX.Element {
   return (
     <div className="preview">
       <div className="stage-wrap">
-        <div className="stage" ref={stageRef} style={{ aspectRatio: `${projectW} / ${projectH}` }}>
+        <div
+          className="stage"
+          ref={stageRef}
+          style={stageSize ? { width: stageSize.w, height: stageSize.h } : { aspectRatio: `${projectW} / ${projectH}` }}
+        >
           <LookFilterDefs />
           {visual.length === 0 && <div className="stage-empty">Pré-visualização</div>}
           {visual.map(({ c, order }) => {
@@ -677,6 +767,16 @@ export function Preview(): JSX.Element {
                   }
                 }}
               >
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: '50%',
+                    width: `${100 / (c.scaleX ?? 1)}%`,
+                    height: `${100 / (c.scaleY ?? 1)}%`,
+                    transform: `translate(-50%,-50%) scale(${c.scaleX ?? 1},${c.scaleY ?? 1})`
+                  }}
+                >
                 {hasCrop(c) ? (
                   (() => {
                     const { fw, fh } = cropFrame(c, m, projectW, projectH)
@@ -728,6 +828,7 @@ export function Preview(): JSX.Element {
                     muted={!!m.audioPath}
                   />
                 )}
+                </div>
               </div>
             )
           })}
@@ -804,7 +905,7 @@ function AudioMeter({ t }: { t: number }): JSX.Element | null {
     if (!m?.peaks?.length || !m.hasAudio) continue
     const srcT = clip.inPoint + (t - clip.start) * clip.speed
     const idx = Math.max(0, Math.min(m.peaks.length - 1, Math.floor((srcT / m.duration) * m.peaks.length)))
-    sum += m.peaks[idx] * Math.min(1, clipVolumeGain(clip.volume) * st.masterVolume) * fadeFactor(clip, t)
+    sum += m.peaks[idx] * Math.min(1, clipVolumeGain(clip.volume) * trackVolumeGain(tr) * st.masterVolume) * fadeFactor(clip, t)
   }
   const level = Math.min(1, sum)
   peakHold.current = Math.max(level, peakHold.current * 0.96)
@@ -886,7 +987,13 @@ function TextLayer({
     transform: `translate(-50%, -50%)${animT} ${tr.transform || ''}`,
     clipPath: tr.clipPath || clipPathOf(an),
     zIndex: order,
-    maxWidth: `${Math.min(94, 200 * Math.min(0.5 + clip.xFrac, 0.5 - clip.xFrac)).toFixed(2)}%`,
+    // Sem largura própria, um elemento absoluto com `left: 50%` só dispõe da
+    // metade direita do palco (shrink-to-fit do CSS) e quebra linha ali — numa
+    // tela 9:16 isso quebrava TODO texto em 50% da largura, enquanto o export
+    // (layoutTextClip) não quebrava. `max-content` + maxWidth reproduz o
+    // rasterizador: a caixa é a largura do texto, limitada só pela regra de quebra.
+    width: 'max-content',
+    maxWidth: t.wrapRel ? `${(t.wrapRel * 100).toFixed(2)}%` : `${Math.min(94, 200 * Math.min(0.5 + clip.xFrac, 0.5 - clip.xFrac)).toFixed(2)}%`,
     textAlign: t.align,
     color: t.color,
     fontFamily: t.fontFamily,
@@ -914,8 +1021,8 @@ function TextLayer({
 }
 
 function boxStyle(c: Clip, order: number): React.CSSProperties {
-  const wPct = c.scale * 100
-  const hPct = c.scale * 100
+  const wPct = c.scale * (c.scaleX ?? 1) * 100
+  const hPct = c.scale * (c.scaleY ?? 1) * 100
   const leftPct = 50 + c.xFrac * 100 - wPct / 2
   const topPct = 50 + c.yFrac * 100 - hPct / 2
   return {
@@ -943,8 +1050,8 @@ function SelectionOverlay({
   const update = useEditor((s) => s.updateClip)
   const projectW = useEditor((s) => s.projectW)
   const projectH = useEditor((s) => s.projectH)
-  let wPct = clip.scale * 100
-  let hPct = clip.scale * 100
+  let wPct = clip.scale * (clip.scaleX ?? 1) * 100
+  let hPct = clip.scale * (clip.scaleY ?? 1) * 100
   let leftPct = 50 + clip.xFrac * 100 - wPct / 2
   let topPct = 50 + clip.yFrac * 100 - hPct / 2
   // TEXTO: a moldura abraça o texto de verdade (mesma medição do export), e
@@ -983,7 +1090,7 @@ function SelectionOverlay({
     window.addEventListener('mouseup', onUp)
   }
 
-  function startResize(e: React.MouseEvent): void {
+  function startResize(kind: 'corner' | 'e' | 'w' | 'n' | 's', e: React.MouseEvent): void {
     e.stopPropagation()
     e.preventDefault()
     const rect = stageRef.current?.getBoundingClientRect()
@@ -1002,9 +1109,22 @@ function SelectionOverlay({
         update(clip.id, { text: { ...texto, fontSizeRel: clamp((f0 * d) / d0, 0.02, 0.3) } })
         return
       }
-      const dxFrac = Math.abs(ev.clientX - cx) / rect.width
-      const dyFrac = Math.abs(ev.clientY - cy) / rect.height
-      update(clip.id, { scale: clamp(Math.max(dxFrac, dyFrac) * 2, 0.05, 4) })
+      const r = ((clip.rotate ?? 0) * Math.PI) / 180
+      const dx = ev.clientX - cx
+      const dy = ev.clientY - cy
+      const lx = dx * Math.cos(r) + dy * Math.sin(r)
+      const ly = -dx * Math.sin(r) + dy * Math.cos(r)
+      const sx = clip.scaleX ?? 1
+      const sy = clip.scaleY ?? 1
+      const nx = clamp((2 * Math.abs(lx)) / (rect.width * clip.scale), 0.1, 4)
+      const ny = clamp((2 * Math.abs(ly)) / (rect.height * clip.scale), 0.1, 4)
+      if (kind === 'e' || kind === 'w') update(clip.id, { scaleX: nx })
+      else if (kind === 'n' || kind === 's') update(clip.id, { scaleY: ny })
+      else if (ev.shiftKey) update(clip.id, { scaleX: nx, scaleY: ny })
+      else
+        update(clip.id, {
+          scale: clamp(Math.max(Math.abs(lx) / (rect.width * sx), Math.abs(ly) / (rect.height * sy)) * 2, 0.05, 4)
+        })
     }
     const onUp = () => {
       window.removeEventListener('mousemove', onMove)
@@ -1053,7 +1173,8 @@ function SelectionOverlay({
         if (side === 'n') b = 0.9 - t
         else t = 0.9 - b
       }
-      update(clip.id, { crop: { l, r, t, b } })
+      const cr1 = clip.cropAspect && media?.width && media?.height ? travaAspecto({ l, r, t, b }, side, clip.cropAspect, media.width, media.height) : { l, r, t, b }
+      update(clip.id, { crop: cr1 })
     }
     const onUp = () => {
       window.removeEventListener('mousemove', onMove)
@@ -1088,12 +1209,22 @@ function SelectionOverlay({
   return (
     <div
       className="sel-frame"
-      style={{ left: `${leftPct}%`, top: `${topPct}%`, width: `${wPct}%`, height: `${hPct}%` }}
+      style={{
+        left: `${leftPct}%`,
+        top: `${topPct}%`,
+        width: `${wPct}%`,
+        height: `${hPct}%`,
+        ...(clip.type !== 'text' ? { transform: `rotate(${clip.rotate ?? 0}deg)` } : {})
+      }}
       onMouseDown={startMove}
     >
       {corners.map((pos) => (
-        <div key={pos} className={`sel-handle ${pos}`} onMouseDown={startResize} />
+        <div key={pos} className={`sel-handle ${pos}`} onMouseDown={(e) => startResize('corner', e)} />
       ))}
+      {clip.type !== 'text' &&
+        (['n', 's', 'e', 'w'] as const).map((side) => (
+          <div key={side} className={`sel-handle ${side}`} onMouseDown={(e) => startResize(side, e)} />
+        ))}
     </div>
   )
 }

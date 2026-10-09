@@ -39,7 +39,10 @@ export function layoutTextClip(
   // resolve nada: o bloco inteiro sai do quadro pelo lado para onde foi
   // empurrado. O preview aplica exatamente a mesma conta em `maxWidth`.
   const cxTmp = (0.5 + clip.xFrac) * W
-  const wrapWidth = Math.min(W * 0.94, 2 * Math.min(cxTmp, W - cxTmp))
+  // `wrapRel` (opcional) troca a regra automática por uma largura fixa — usado
+  // ao converter 16:9 -> 9:16, onde a regra da borda mais próxima quebraria
+  // textos que antes cabiam numa linha.
+  const wrapWidth = t.wrapRel ? t.wrapRel * W : Math.min(W * 0.94, 2 * Math.min(cxTmp, W - cxTmp))
   const lines: string[] = []
   for (const para of t.content.split('\n')) {
     if (para === '') { lines.push(''); continue }

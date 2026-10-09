@@ -4,7 +4,7 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 // Reuse the same engine the desktop app uses (no Electron deps in this module).
 import { renderTimeline, type RenderClip, type RenderPayload } from '../../src/main/ffmpeg'
-import { clipVolumeGain } from '../../src/shared/audio'
+import { clipVolumeGain, trackVolumeGain } from '../../src/shared/audio'
 import type { Clip, ProjectData } from './project'
 import { trackOrder, durationOf, genId } from './project'
 
@@ -66,8 +66,10 @@ export function commonRenderProps(project: ProjectData, c: Clip) {
     start: c.start,
     duration: c.duration,
     inPoint: c.inPoint,
-    volume: silenced ? 0 : clipVolumeGain(c.volume) * (project.masterVolume ?? 1),
+    volume: silenced ? 0 : clipVolumeGain(c.volume) * trackVolumeGain(track) * (project.masterVolume ?? 1),
     scale: c.scale,
+    scaleX: c.scaleX ?? 1,
+    scaleY: c.scaleY ?? 1,
     xFrac: c.xFrac,
     rotate: c.rotate ?? 0,
     yFrac: c.yFrac,
@@ -102,7 +104,7 @@ export async function renderProject(
     if (c.type === 'text') {
       try {
         const png = await rasterizeText(c, project.projectW, project.projectH)
-        clips.push({ ...common, mediaPath: png, type: 'image', inPoint: 0, scale: 1, xFrac: 0, yFrac: 0, rotate: 0, fit: 'fill', hasAudio: false })
+        clips.push({ ...common, mediaPath: png, type: 'image', inPoint: 0, scale: 1, scaleX: 1, scaleY: 1, xFrac: 0, yFrac: 0, rotate: 0, fit: 'fill', hasAudio: false })
       } catch {
         /* skip text clip that failed to rasterize */
       }

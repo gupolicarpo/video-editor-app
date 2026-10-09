@@ -4,3 +4,7 @@ export function clipVolumeGain(volume: number): number {
   const v = Math.max(0, Math.min(2, volume))
   return v <= 1 ? v : Math.pow(10, ((v - 1) * 10) / 20)
 }
+
+export function trackVolumeGain(track?: { volume?: number } | null): number {
+  return clipVolumeGain(track?.volume ?? 1)
+}
