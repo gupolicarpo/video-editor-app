@@ -12,6 +12,9 @@ import { MattePanel } from './MattePanel'
 import { MASKS } from '../masks'
 
 const FONTS = [
+  "'Cinzel', serif",
+  "'Cinzel Decorative', serif",
+  "'Cormorant Garamond', serif",
   'Segoe UI, sans-serif',
   'Arial, sans-serif',
   'Impact, sans-serif',
@@ -235,7 +238,7 @@ export function Inspector({
             <select value={clip.text.fontFamily} onChange={(e) => updateText({ fontFamily: e.target.value })}>
               {FONTS.map((f) => (
                 <option key={f} value={f}>
-                  {f.split(',')[0]}
+                  {f.split(',')[0].replace(/'/g, '')}
                 </option>
               ))}
             </select>
@@ -248,6 +251,40 @@ export function Inspector({
               <option value="right">Direita</option>
             </select>
           </label>
+          <label className="field">
+            Preenchimento
+            <select value={clip.text.fill ?? 'solid'} onChange={(e) => updateText({ fill: e.target.value as any })}>
+              <option value="solid">Sólido</option>
+              <option value="silver">Prata</option>
+              <option value="gold">Ouro</option>
+            </select>
+          </label>
+          <Range
+            label="Espessura do contorno"
+            value={clip.text.strokeRel ?? 0}
+            min={0}
+            max={0.15}
+            step={0.005}
+            display={(clip.text.strokeRel ?? 0).toFixed(3)}
+            onChange={(v) => set({ text: { ...clip.text!, strokeRel: v } })}
+          />
+          <Range
+            label="Espaçamento"
+            value={clip.text.letterSpacing ?? 0}
+            min={-0.05}
+            max={0.3}
+            step={0.005}
+            display={`${(clip.text.letterSpacing ?? 0).toFixed(3)} em`}
+            onChange={(v) => set({ text: { ...clip.text!, letterSpacing: v } })}
+          />
+          <div className="chk-row">
+            <label>
+              <input type="checkbox" checked={!!clip.text.shadow} onChange={(e) => updateText({ shadow: e.target.checked })} /> Sombra
+            </label>
+            <label>
+              <input type="checkbox" checked={!!clip.text.ruleAbove} onChange={(e) => updateText({ ruleAbove: e.target.checked })} /> Filete acima
+            </label>
+          </div>
           <div className="chk-row">
             <label>
               <input type="checkbox" checked={clip.text.bold} onChange={(e) => updateText({ bold: e.target.checked })} /> Negrito

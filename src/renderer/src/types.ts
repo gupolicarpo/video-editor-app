@@ -176,6 +176,12 @@ export interface TextConfig {
   align: 'left' | 'center' | 'right'
   bgColor: string | null // null = transparent
   outline: boolean
+  // Estilo "metal gravado" (tudo opcional; ausente = comportamento antigo)
+  fill?: 'solid' | 'silver' | 'gold' // gradiente vertical por linha
+  strokeRel?: number // espessura do contorno (fração do corpo); ausente = legado (export 0,14 / preview 0,03)
+  shadow?: boolean // sombra dupla (dura + suave)
+  letterSpacing?: number // em
+  ruleAbove?: boolean // filete dourado acima do bloco
 }
 
 export interface Clip {

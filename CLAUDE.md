@@ -259,6 +259,22 @@ dele e ficam **só na máquina** (`settings.json`).
   `loadFile`.
 - Sem `-ac` no ffmpeg de normalização o estéreo se preserva; não adicione um.
 
+### Texto "metal gravado" e fontes embutidas (nov/2026)
+- Fontes OFL em `src/renderer/src/assets/fonts/` (`@font-face` no topo de `styles.css`): **Cinzel**,
+  **Cinzel Decorative** (só 700/900) e **Cormorant Garamond** (normal e itálico). Embutidas porque o
+  texto do export é rasterizado em canvas — fonte do sistema some em outra máquina. `rasterizeText`
+  espera `document.fonts.load` antes de desenhar.
+- Campos opcionais em `TextConfig`: `fill` ('silver'|'gold', degradê vertical POR LINHA), `strokeRel`
+  (contorno em fração da fonte — ausente mantém o legado: 0,14 no export e 0,03 no preview, que já
+  divergiam), `shadow` (duas camadas), `letterSpacing` (em), `ruleAbove` (filete dourado). Paradas e
+  métricas moram em `textRender.ts` (`TEXT_FILLS`, `ruleMetrics`), lidas pelo canvas e pelo CSS.
+- **Cinzel Decorative liga "OO" num glifo só** ("Choose" e "Looting" ficam ilegíveis). ZWNJ (U+200C)
+  **não** quebra a ligadura no canvas; um hair space (U+200A) entre os dois O quebra.
+- Filete: 70% da maior linha no export, 70% da caixa no preview — divergem se o texto quebrar linha.
+- **O app que o usuário usa é `%LOCALAPPDATA%\Programs\Video\Video Editor`**, não `Program Files`.
+  Build novo só aparece para ele depois de trocar o `resources\app.asar` dali (`update-app.ps1`,
+  que agora lê o caminho do processo aberto). Confira na tela dele antes de dizer que está pronto.
+
 ### Armadilha de texto: preview quebra linha, export não quebrava
 - **O preview do texto tem `maxWidth: 94%` + `whiteSpace: pre-wrap` + `wordBreak: break-word`; o
   `drawTextClip` do export só quebrava em `

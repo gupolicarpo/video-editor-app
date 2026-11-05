@@ -1,3 +1,10 @@
+/* Fontes embutidas (OFL) — o export rasteriza texto em canvas, então precisam estar no pacote */
+@font-face { font-family: 'Cinzel'; src: url('./assets/fonts/Cinzel-VF.ttf') format('truetype'); font-weight: 400 900; font-style: normal; font-display: block; }
+@font-face { font-family: 'Cinzel Decorative'; src: url('./assets/fonts/CinzelDecorative-Bold.ttf') format('truetype'); font-weight: 700; font-style: normal; font-display: block; }
+@font-face { font-family: 'Cinzel Decorative'; src: url('./assets/fonts/CinzelDecorative-Black.ttf') format('truetype'); font-weight: 900; font-style: normal; font-display: block; }
+@font-face { font-family: 'Cormorant Garamond'; src: url('./assets/fonts/CormorantGaramond-VF.ttf') format('truetype'); font-weight: 300 700; font-style: normal; font-display: block; }
+@font-face { font-family: 'Cormorant Garamond'; src: url('./assets/fonts/CormorantGaramond-Italic-VF.ttf') format('truetype'); font-weight: 300 700; font-style: italic; font-display: block; }
+
 :root {
   --bg: #0b0d10;
   --bg-2: #101318;

@@ -9,7 +9,7 @@ import { computeAnim, clipPathOf } from '../animations'
 import { maskClipPath } from '../masks'
 import { LOOKS, getLook, lookCss, lookFilterId, lookMatrix } from '../../../shared/looks'
 import { clipVolumeGain, trackVolumeGain } from '../../../shared/audio'
-import { measureTextBox } from '../textRender'
+import { measureTextBox, TEXT_FILLS, textStrokeColor, ruleMetrics } from '../textRender'
 
 type MediaEl = HTMLVideoElement | HTMLAudioElement | HTMLImageElement
 
@@ -1009,13 +1009,77 @@ function TextLayer({
     visibility: visible ? 'visible' : 'hidden',
     cursor: playing ? 'default' : 'move',
     outline: selected ? '1.5px dashed var(--accent-2)' : 'none',
-    WebkitTextStroke: t.outline ? `${Math.max(1, fontSize * 0.03)}px rgba(0,0,0,0.85)` : undefined,
-    textShadow: t.outline ? '0 2px 6px rgba(0,0,0,0.5)' : undefined,
+    letterSpacing: t.letterSpacing ? `${t.letterSpacing}em` : undefined,
     userSelect: 'none'
   }
+  const rich = (t.fill && t.fill !== 'solid') || t.strokeRel !== undefined || t.shadow || t.ruleAbove
+  if (!rich) {
+    style.WebkitTextStroke = t.outline ? `${Math.max(1, fontSize * 0.03)}px rgba(0,0,0,0.85)` : undefined
+    style.textShadow = t.outline ? '0 2px 6px rgba(0,0,0,0.5)' : undefined
+    return (
+      <div style={style} onMouseDown={startDrag}>
+        {t.content}
+      </div>
+    )
+  }
+  // Estilo "metal gravado": camadas espelhando drawTextClip.
+  // - contorno: camada atras, so traco centrado (a metade de dentro fica coberta
+  //   pelo preenchimento => so a metade de fora aparece, como no canvas)
+  // - preenchimento: gradiente por linha (linha = 1.25 corpo; glifo = faixa 10%..90%)
+  const lh = fontSize * 1.25
+  const stops = t.fill === 'silver' || t.fill === 'gold' ? TEXT_FILLS[t.fill] : null
+  const fillCss: React.CSSProperties = stops
+    ? {
+        backgroundImage: `linear-gradient(180deg, ${stops
+          .map(([p, c]) => `${c} ${(10 + p * 80).toFixed(2)}%`)
+          .join(', ')})`,
+        backgroundSize: `100% ${lh}px`,
+        backgroundRepeat: 'repeat-y',
+        WebkitBackgroundClip: 'text',
+        backgroundClip: 'text',
+        color: 'transparent',
+        WebkitTextFillColor: 'transparent'
+      }
+    : { color: t.color }
+  const lw = Math.max(1, fontSize * (t.strokeRel ?? 0.14))
+  const sh = t.shadow
+    ? `drop-shadow(0 ${fontSize * 0.045}px 0 rgba(0,0,0,0.9)) drop-shadow(0 ${fontSize * 0.09}px ${fontSize * 0.22}px rgba(0,0,0,0.75))`
+    : undefined
+  const rm = ruleMetrics(fontSize)
   return (
     <div style={style} onMouseDown={startDrag}>
-      {t.content}
+      <div style={{ position: 'relative' }}>
+        {t.ruleAbove && (
+          <div
+            style={{
+              position: 'absolute',
+              left: '15%',
+              width: '70%',
+              top: -(rm.gap + rm.thick),
+              height: rm.thick,
+              background: 'linear-gradient(90deg, rgba(217,180,90,0), #d9b45a, rgba(217,180,90,0))',
+              filter: 'drop-shadow(0 1px 0 rgba(0,0,0,0.6))',
+              pointerEvents: 'none'
+            }}
+          />
+        )}
+        <div style={{ position: 'relative', filter: sh }}>
+          {t.outline && (
+            <div
+              aria-hidden
+              style={{
+                position: 'absolute',
+                inset: 0,
+                color: 'transparent',
+                WebkitTextStroke: `${lw}px ${textStrokeColor(t.fill)}`
+              }}
+            >
+              {t.content}
+            </div>
+          )}
+          <div style={{ position: 'relative', ...fillCss }}>{t.content}</div>
+        </div>
+      </div>
     </div>
   )
 }
