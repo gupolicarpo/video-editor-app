@@ -15,7 +15,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test:seedance": "node --test tests/seedance.test.mjs tests/seedance-assets.test.mjs tests/seedream-character.test.mjs",
     "test:transcribe": "node --test tests/transcribe.test.mjs",
-    "test:ripple-trim": "node --test tests/ripple-trim.test.mjs"
+    "test:ripple-trim": "node --test tests/ripple-trim.test.mjs",
+    "test:render-guard": "node --test tests/render-guard.test.mjs",
+    "test:autosave-conflict": "node --test tests/autosave-conflict.test.mjs"
   },
   "dependencies": {
     "@volcengine/tos-sdk": "^2.9.1",

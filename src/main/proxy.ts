@@ -1,4 +1,4 @@
-import { setPriority } from 'os'
+﻿import { setPriority } from 'os'
 import { spawn } from 'child_process'
 import { createHash } from 'crypto'
 import { existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'fs'
@@ -59,6 +59,13 @@ async function keyframeInterval(src: string): Promise<number> {
   return (ks[ks.length - 1] - ks[0]) / (ks.length - 1)
 }
 
+// The preview gets a fixed decode budget from Chromium (~200 frames/s with
+// 720p proxies). A 60 fps gameplay clip at 2.7x speed alone asks for 162
+// frames/s; with one more 60 fps clip under it, the log showed ~21 dropped
+// frames/s and the audio stuttering. The preview never needs more than 30.
+const PROXY_VERSION = 'v2-30fps'
+const PROXY_MAX_FPS = 30
+
 const jobCallbacks = new Map<string, EnsureCallbacks[]>()
 let chain: Promise<void> = Promise.resolve()
 
@@ -81,6 +88,8 @@ export async function ensureEditProxy(src: string, cb: EnsureCallbacks): Promise
     .update(src.toLowerCase())
     .update(String(st.size))
     .update(String(st.mtimeMs))
+    // v2: proxy capped at 30 fps. Bumping the version re-makes the old 60 fps ones.
+    .update(PROXY_VERSION)
     .digest('hex')
   const cacheDir = join(app.getPath('userData'), 'proxies')
   mkdirSync(cacheDir, { recursive: true })
@@ -131,6 +140,8 @@ async function runProxyJob(src: string, dst: string, vStream: any, aStream: any)
       const [n, d] = vStream.avg_frame_rate.split('/').map(Number)
       if (d) fps = n / d
     }
+    const capFps = fps > PROXY_MAX_FPS + 0.5
+    if (capFps) fps = PROXY_MAX_FPS
     const gop = Math.max(1, Math.round(fps / 4))
     const escala = (vStream.height || 0) > 720
 
@@ -142,7 +153,7 @@ async function runProxyJob(src: string, dst: string, vStream: any, aStream: any)
           ? ['-c:a', 'aac', '-b:a', '192k']
           : []
 
-    const path = await writeProxyOutput(src, dst, { escala, gop, audioArgs }, meta.duration, onProgress)
+    const path = await writeProxyOutput(src, dst, { escala, gop, audioArgs, capFps }, meta.duration, onProgress)
     callbacks.forEach((c) => c.onDone(path))
   } catch {
     callbacks.forEach((c) => c.onDone(null))
@@ -154,13 +165,14 @@ async function runProxyJob(src: string, dst: string, vStream: any, aStream: any)
 function writeProxyOutput(
   src: string,
   dst: string,
-  opts: { escala: boolean; gop: number; audioArgs: string[] },
+  opts: { escala: boolean; gop: number; audioArgs: string[]; capFps: boolean },
   duration: number,
   onProgress: (pct: number) => void
 ): Promise<string> {
   const tmp = `${dst}.${process.pid}.tmp.mp4`
   if (existsSync(tmp)) unlinkSync(tmp)
 
+  const fpsArgs = opts.capFps ? ['-r', String(PROXY_MAX_FPS), '-fps_mode', 'cfr'] : ['-fps_mode', 'passthrough']
   const progArgs = duration ? ['-progress', 'pipe:1', '-nostats'] : []
   const gpuArgs = [
     ...progArgs,
@@ -169,7 +181,7 @@ function writeProxyOutput(
     '-y', '-v', 'error', '-readrate', '2', '-hwaccel', 'cuda', '-hwaccel_output_format', 'cuda', '-i', src,
     '-map', '0:v:0', '-map', '0:a?',
     ...(opts.escala ? ['-vf', 'scale_cuda=-2:720'] : []),
-    '-fps_mode', 'passthrough',
+    ...fpsArgs,
     '-c:v', 'h264_nvenc', '-preset', 'p4', '-rc', 'vbr', '-cq', '32', '-g', String(opts.gop), '-bf', '0',
     ...opts.audioArgs,
     '-movflags', '+faststart',
@@ -180,7 +192,7 @@ function writeProxyOutput(
     '-y', '-v', 'error', '-readrate', '2', '-i', src,
     '-map', '0:v:0', '-map', '0:a?',
     ...(opts.escala ? ['-vf', 'scale=-2:720'] : []),
-    '-fps_mode', 'passthrough',
+    ...fpsArgs,
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '26', '-g', String(opts.gop), '-bf', '0', '-pix_fmt', 'yuv420p',
     ...opts.audioArgs,
     '-movflags', '+faststart',

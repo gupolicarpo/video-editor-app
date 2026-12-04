@@ -72,6 +72,16 @@ const api = {
   heygenGenerate: (payload: unknown) => ipcRenderer.invoke('heygen:generate', payload),
   gapFill: (payload: unknown) => ipcRenderer.invoke('ai:gapFill', payload),
   klingGenerate: (payload: unknown) => ipcRenderer.invoke('kling:generate', payload),
+  klingOmniEdit: (payload: unknown): Promise<{ ok: boolean; path?: string; error?: string }> =>
+    ipcRenderer.invoke('kling:omniEdit', payload),
+  klingListElements: (): Promise<{ ok: boolean; elements: { name: string; id: string }[]; error?: string }> =>
+    ipcRenderer.invoke('kling:listElements'),
+  klingCreateElement: (p: {
+    name: string
+    frontalPath: string
+    extraPaths: string[]
+  }): Promise<{ ok: boolean; element?: { name: string; id: string }; error?: string }> =>
+    ipcRenderer.invoke('kling:createElement', p),
   higgsfieldPrepare: (
     req: unknown
   ): Promise<{ ok: boolean; error?: string; body?: Record<string, unknown>; path?: string; usd?: number; credits?: number }> =>
@@ -182,6 +192,21 @@ const api = {
     isVideo: boolean
   }): Promise<{ ok: boolean; mediaPath?: string; error?: string }> =>
     ipcRenderer.invoke('eleven:isolate', payload),
+  elevenVoices: (): Promise<{
+    ok: boolean
+    voices?: Array<{ id: string; name: string; category: string }>
+    error?: string
+  }> => ipcRenderer.invoke('eleven:voices'),
+  elevenTts: (payload: {
+    text: string
+    voiceId: string
+    modelId: string
+    stability: number
+    similarity: number
+    style: number
+    speed: number
+  }): Promise<{ ok: boolean; mediaPath?: string; error?: string }> =>
+    ipcRenderer.invoke('eleven:tts', payload),
   matteAvailable: (): Promise<boolean> => ipcRenderer.invoke('matte:available'),
   matteClip: (path: string): Promise<{ path: string; frames: number; provider: string }> =>
     ipcRenderer.invoke('matte:clip', path),
@@ -221,9 +246,12 @@ const api = {
   showItem: (p: string) => ipcRenderer.invoke('shell:showItem', p),
   saveProject: (data: unknown) => ipcRenderer.invoke('project:save', data),
   openProject: () => ipcRenderer.invoke('project:open'),
-  autosaveWrite: (data: unknown): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke('project:autosaveWrite', data),
+  autosaveWrite: (data: unknown, force = false, generation?: number): Promise<{ ok: boolean; error?: string; conflict?: boolean }> =>
+    ipcRenderer.invoke('project:autosaveWrite', data, force, generation),
   autosaveRead: () => ipcRenderer.invoke('project:autosaveRead'),
+  // Depois que o reload externo foi aplicado: só então um autosave pode gravar.
+  autosaveApplied: (): Promise<boolean> => ipcRenderer.invoke('project:autosaveApplied'),
+  autosaveGeneration: (): Promise<number> => ipcRenderer.invoke('project:autosaveGeneration'),
   sessionSave: (name: string, data: unknown) => ipcRenderer.invoke('session:save', { name, data }),
   sessionList: (): Promise<Array<{ name: string; file: string; mtime: number }>> =>
     ipcRenderer.invoke('session:list'),
@@ -232,8 +260,8 @@ const api = {
   snapshotList: (): Promise<Array<{ file: string; name: string; mtime: number; clips: number }>> =>
     ipcRenderer.invoke('snapshot:list'),
   snapshotLoad: (file: string) => ipcRenderer.invoke('snapshot:load', file),
-  onProjectExternalChange: (cb: (data: unknown) => void) => {
-    const listener = (_e: unknown, data: unknown) => cb(data)
+  onProjectExternalChange: (cb: (payload: { data: unknown; gen: number }) => void) => {
+    const listener = (_e: unknown, payload: { data: unknown; gen: number }) => cb(payload)
     ipcRenderer.on('project:externalChange', listener)
     return () => {
       ipcRenderer.removeListener('project:externalChange', listener)

@@ -291,6 +291,11 @@ export function Preview(): JSX.Element {
       if (hasCrop(c)) return false
       const m = st.media.find((x) => x.id === c.mediaId)
       if (!m || !m.width || !m.height) return false
+      // Only formats that cannot carry alpha may hide what is under them. A
+      // full-frame PNG overlay (16:9, scale 1) used to count as "covering" and
+      // made every video below it vanish from the preview, so two layers never
+      // composed. PNG/WebP/GIF images and WebM/MOV videos can be transparent.
+      if (!/\.(jpe?g|bmp|mp4|m4v|mkv|avi|mts|m2ts|ts)$/i.test(m.path)) return false
       if (c.fit === 'cover') return true
       return Math.abs(m.width / m.height - razaoPalco) < 0.01
     }

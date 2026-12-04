@@ -22,6 +22,8 @@ interface SettingsShape {
   openaiApiKey: string
   klingAccessKey: string
   klingSecretKey: string
+  klingApiKey: string
+  klingElements: { name: string; id: string }[]
   higgsfieldKeyId: string
   higgsfieldKeySecret: string
   budgetTotalUsd: number
@@ -263,6 +265,15 @@ export function SettingsModal({ onClose }: { onClose: () => void }): JSX.Element
                 value={s.klingSecretKey}
                 placeholder="Secret Key do painel Kling"
                 onChange={(e) => field('klingSecretKey', e.target.value)}
+              />
+            </label>
+            <label className="field">
+              Kling API Key (nova API Omni)
+              <input
+                type="password"
+                value={s.klingApiKey || ''}
+                placeholder="API Key (Bearer) — se vazia, usa Access Key + Secret"
+                onChange={(e) => field('klingApiKey', e.target.value)}
               />
             </label>
 

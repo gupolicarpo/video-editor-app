@@ -25,8 +25,9 @@ import { lumaModify } from './ai/luma'
 import { heygenGenerate } from './ai/heygen'
 import { gapFill } from './ai/gapfill'
 import { klingGenerate } from './ai/kling'
+import { klingOmniEdit, klingListElements, klingCreateElement } from './ai/klingOmni'
 import { hfPrepare, hfGenerate, hfCancel, hfTest } from './ai/higgsfield'
-import { elevenIsolate, elevenBalance } from './ai/eleven'
+import { elevenIsolate, elevenBalance, elevenVoices, elevenTts } from './ai/eleven'
 import { generateElement } from './ai/elements'
 import { remakeAnalyze, remakeRefine } from './ai/remake'
 import { budgetState, budgetReserve, budgetReconcile, budgetCleanupStale } from './budget'
@@ -53,6 +54,8 @@ import {
   writeAutosave,
   readAutosave,
   watchProjectFile,
+  confirmExternalApplied,
+  currentExternalGeneration,
   saveSession,
   listSessions,
   loadSession,
@@ -60,6 +63,11 @@ import {
   loadSnapshot,
   deleteSession
 } from './project'
+import { installFetchTimeout } from './net'
+
+// A stalled connection must fail instead of freezing a paid generation forever.
+// Installed before any IPC handler can run; see src/main/net.ts.
+installFetchTimeout()
 
 // Register a privileged scheme so the renderer (served over http in dev) can
 // load local media files. Streaming + bypassCSP let <video> issue range
@@ -262,9 +270,11 @@ app.whenReady().then(() => {
   createWindow()
 
   // Live-reload when the MCP server (Claude) edits the project file.
-  watchProjectFile((data) => {
+  watchProjectFile((data, gen) => {
     allowProjectMedia(data)
-    mainWindow?.webContents.send('project:externalChange', data)
+    // The renderer echoes `gen` back when it autosaves, so a save prepared
+    // before this change can be recognised and refused instead of clobbering it.
+    mainWindow?.webContents.send('project:externalChange', { data, gen })
   })
 
   app.on('activate', () => {
@@ -384,10 +394,21 @@ function registerIpc(): void {
   })
 
   // Render the timeline. Progress is streamed back over a channel.
+  // One export at a time: concurrent passes share the module-level
+  // `currentRender`, so a cancel would only ever kill the newer one.
+  let exportRunning = false
   ipcMain.handle('export:render', async (e, payload) => {
-    return renderTimeline(payload, (progress) => {
-      e.sender.send('export:progress', progress)
-    })
+    if (exportRunning) {
+      return { ok: false, error: 'Já existe uma exportação em andamento. Aguarde ou cancele a atual.' }
+    }
+    exportRunning = true
+    try {
+      return await renderTimeline(payload, (progress) => {
+        e.sender.send('export:progress', progress)
+      })
+    } finally {
+      exportRunning = false
+    }
   })
   ipcMain.handle('export:cancel', async () => cancelRender())
   ipcMain.handle('dialog:pickFolder', async (_e, title: string) => {
@@ -512,6 +533,32 @@ function registerIpc(): void {
   ipcMain.handle('kling:generate', async (e, payload) =>
     klingGenerate(payload, (status) => e.sender.send('ai:progress', status))
   )
+
+  ipcMain.handle('kling:omniEdit', async (e, payload) => {
+    try {
+      const r = await klingOmniEdit(payload, (status) => e.sender.send('ai:progress', status))
+      return { ok: true, path: r.path }
+    } catch (err: any) {
+      return { ok: false, error: err?.message || String(err) }
+    }
+  })
+  ipcMain.handle('kling:listElements', async () => {
+    try {
+      return { ok: true, elements: await klingListElements() }
+    } catch (err: any) {
+      return { ok: false, elements: [], error: err?.message || String(err) }
+    }
+  })
+  ipcMain.handle('kling:createElement', async (_e, p: { name: string; frontalPath: string; extraPaths: string[] }) => {
+    try {
+      const el = await klingCreateElement(p.name, p.frontalPath, p.extraPaths || [])
+      const cur = loadSettings().klingElements || []
+      saveSettings({ klingElements: [...cur.filter((x) => x.id !== el.id), el] })
+      return { ok: true, element: el }
+    } catch (err: any) {
+      return { ok: false, error: err?.message || String(err) }
+    }
+  })
 
   // Higgsfield: preparar (upload + custo real) é separado de gerar, para o
   // renderer passar pelo orçamento ANTES de gastar créditos.
@@ -888,6 +935,16 @@ function registerIpc(): void {
     return res
   })
 
+  ipcMain.handle('eleven:voices', async () => elevenVoices())
+  ipcMain.handle('eleven:tts', async (_e, payload) => {
+    const res = await elevenTts({
+      ...payload,
+      outDir: join(app.getPath('userData'), 'generated', 'eleven')
+    })
+    if (res.ok && res.mediaPath) allowMediaPath(res.mediaPath)
+    return res
+  })
+
   // ---- Background removal (RobustVideoMatting, local) ----
   ipcMain.handle('matte:available', async () => matteAvailable())
   ipcMain.handle('matte:clip', async (e, srcPath: string) => {
@@ -938,7 +995,14 @@ function registerIpc(): void {
     allowProjectMedia(data)
     return data
   })
-  ipcMain.handle('project:autosaveWrite', async (_e, data) => writeAutosave(data))
+  ipcMain.handle('project:autosaveWrite', async (_e, data, force?: boolean, generation?: number) =>
+    writeAutosave(data, !!force, typeof generation === 'number' ? generation : undefined)
+  )
+  ipcMain.handle('project:autosaveApplied', async () => {
+    confirmExternalApplied()
+    return true
+  })
+  ipcMain.handle('project:autosaveGeneration', async () => currentExternalGeneration())
   ipcMain.handle('project:autosaveRead', async () => {
     const data = readAutosave()
     allowProjectMedia(data)

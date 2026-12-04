@@ -28,10 +28,15 @@ export interface Settings {
   deepseekApiKey: string
   deepseekBaseUrl: string
   deepseekModel: string
+  elevenApiKey: string
   mediaDir: string
 }
 
-function userDataDir(): string {
+export function userDataDir(): string {
+  // VEDIT_USER_DATA wins: a process launched from a packaged (MSIX) host sees a
+  // frozen, redirected copy of %APPDATA% — point this at the real folder
+  // (e.g. the \\localhost\C$\... UNC path) so edits reach the running app.
+  if (process.env.VEDIT_USER_DATA) return process.env.VEDIT_USER_DATA
   const appData = process.env.APPDATA || join(process.env.USERPROFILE || '.', 'AppData', 'Roaming')
   return join(appData, 'video-editor-app')
 }
@@ -114,6 +119,7 @@ export function loadSettings(): Settings {
     deepseekApiKey: '',
     deepseekBaseUrl: 'https://api.deepseek.com',
     deepseekModel: 'deepseek-chat',
+    elevenApiKey: '',
     mediaDir: ''
   }
   try {

@@ -87,6 +87,13 @@ export function AIPanel({ onNeedKeys }: { onNeedKeys: () => void }): JSX.Element
   const [watermark, setWatermark] = useState(false)
   const [returnLastFrame, setReturnLastFrame] = useState(false)
   const [imageRefs, setImageRefs] = useState<ImageRef[]>([])
+  const [assetInput, setAssetInput] = useState<string>(() => {
+    try {
+      return localStorage.getItem('seedance.lastAssetId') || ''
+    } catch {
+      return ''
+    }
+  })
   const [videoRefs, setVideoRefs] = useState<string[]>([])
   const [audioRefs, setAudioRefs] = useState<string[]>([])
   const [replaceClip, setReplaceClip] = useState(true)
@@ -178,6 +185,30 @@ export function AIPanel({ onNeedKeys }: { onNeedKeys: () => void }): JSX.Element
     } else if (imgs[0]) {
       setImageRefs((prev) => [...prev.filter((ref) => ref.role !== role), { path: imgs[0], role }].slice(0, 9))
     }
+  }
+
+  // Asset ID da biblioteca de retratos da BytePlus (ModelArk → My assets). É o único jeito de
+  // usar um rosto real na API: a foto direta é recusada com PrivacyInformation.
+  function addAssetRef(): void {
+    const id = assetInput.trim().replace(/^asset:\/\//i, '')
+    if (!/^asset-[\w-]+$/i.test(id)) {
+      setError('Asset ID inválido. Ele começa com "asset-" (ModelArk → My assets).')
+      return
+    }
+    if (imageRefs.some((ref) => ref.role !== 'reference_image')) {
+      setError('Imagens de referência não podem ser misturadas com quadro inicial/final.')
+      return
+    }
+    const path = `asset://${id}`
+    setImageRefs((prev) =>
+      prev.some((ref) => ref.path === path) ? prev : [...prev, { path, role: 'reference_image' as const }].slice(0, 9)
+    )
+    try {
+      localStorage.setItem('seedance.lastAssetId', id)
+    } catch {
+      /* conveniência apenas */
+    }
+    setError('')
   }
 
   async function addVideoRefs(): Promise<void> {
@@ -530,6 +561,24 @@ export function AIPanel({ onNeedKeys }: { onNeedKeys: () => void }): JSX.Element
                 </button>
               </>
             )}
+          </div>
+          <div className="ref-row">
+            <span className="ref-label" title="Retrato salvo na biblioteca da BytePlus (ModelArk → My assets). Necessário para rosto real.">
+              Avatar
+            </span>
+            <input
+              className="input"
+              style={{ flex: 1, minWidth: 0 }}
+              placeholder="asset-2026…"
+              value={assetInput}
+              onChange={(e) => setAssetInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') addAssetRef()
+              }}
+            />
+            <button className="btn-mini" onClick={addAssetRef}>
+              + Asset ID
+            </button>
           </div>
           {imageRefs.length > 0 && (
             <div className="ref-chips">

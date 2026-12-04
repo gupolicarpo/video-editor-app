@@ -5,6 +5,7 @@ import { rankProviders, detectRealFace } from '../ai/scoring'
 import type { ProviderScore } from '../ai/scoring'
 import { LipSyncPanel } from './LipSyncPanel'
 import { KlingPanel } from './KlingPanel'
+import { KlingOmniPanel } from './KlingOmniPanel'
 import { HiggsfieldPanel } from './HiggsfieldPanel'
 import { RemakePanel } from './RemakePanel'
 import { useEditor } from '../store'
@@ -203,6 +204,9 @@ export function ProducerPanel({ onOpenSettings }: { onOpenSettings: () => void }
 
       <hr className="producer-sep" />
       <KlingPanel onOpenSettings={onOpenSettings} />
+
+      <hr className="producer-sep" />
+      <KlingOmniPanel onOpenSettings={onOpenSettings} />
 
       <hr className="producer-sep" />
       <LipSyncPanel onOpenSettings={onOpenSettings} />

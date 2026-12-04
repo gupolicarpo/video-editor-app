@@ -253,11 +253,13 @@ export function ExportModal({ onClose }: { onClose: () => void }): JSX.Element {
       return
     }
 
-    const clips = await montaClips(st, false)
-
+    // Building the payload can throw (a dangling media reference, a text clip
+    // that fails to rasterize). It used to run BEFORE the try, so the rejection
+    // escaped with no message and the Export button just seemed dead.
     setRendering(true)
     setPercent(0)
     try {
+      const clips = await montaClips(st, false)
       const res = await window.api.render({ outputPath, width: w, height: h, fps, duration, clips })
       if (res.ok) {
         setDone(res.outputPath)

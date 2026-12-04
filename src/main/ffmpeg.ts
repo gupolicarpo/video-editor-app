@@ -12,7 +12,7 @@ import {
   writeFileSync
 } from 'fs'
 import { tmpdir } from 'os'
-import { dirname, join } from 'path'
+import { dirname, join, resolve } from 'path'
 import { getLook, lookFfmpeg } from '../shared/looks'
 
 // Binary resolution order: explicit env override → bundled copy shipped with
@@ -1849,6 +1849,30 @@ export async function renderTimeline(
   payload: RenderPayload,
   onProgress: (p: { percent: number; time: number }) => void
 ): Promise<{ ok: boolean; outputPath?: string; error?: string }> {
+  // Never render over a file the timeline reads from. This already happened
+  // once: the export landed on the source MP4, the inPoints still pointed at
+  // the old file, and every cut was applied twice over new material. Both the
+  // app and the MCP call this function, so the guard lives here.
+  const outKey = (p: string): string => {
+    const abs = resolve(p)
+    return process.platform === 'win32' ? abs.toLowerCase() : abs
+  }
+  const outputKey = outKey(payload.outputPath)
+  const sourcePaths = new Set(
+    payload.clips
+      .flatMap((clip) => [clip.mediaPath, clip.audioPath])
+      .filter((p): p is string => !!p)
+      .map(outKey)
+  )
+  if (sourcePaths.has(outputKey)) {
+    return {
+      ok: false,
+      error:
+        'O arquivo de saída é uma das mídias usadas na timeline. Escolha outro nome: ' +
+        'sobrescrever a fonte quebraria os cortes e perderia o material original.'
+    }
+  }
+
   const missingSources = missingRenderSources(payload)
   if (missingSources.length > 0) {
     return {
@@ -1981,14 +2005,20 @@ export async function renderTimeline(
 
 // Extract a clip's trimmed segment to a small standalone mp4 (<=15s, <=720p),
 // used as a reference video for Seedance 2.0 video-to-video editing.
-export function extractSegment(srcPath: string, inPoint: number, duration: number, outPath: string): Promise<string> {
-  const dur = Math.min(15, Math.max(1, duration))
+export function extractSegment(
+  srcPath: string,
+  inPoint: number,
+  duration: number,
+  outPath: string,
+  opts?: { maxDur?: number; vf?: string }
+): Promise<string> {
+  const dur = Math.min(opts?.maxDur ?? 15, Math.max(1, duration))
   const args = [
     '-y',
     '-ss', inPoint.toFixed(3),
     '-i', srcPath,
     '-t', dur.toFixed(3),
-    '-vf', "scale='min(1280,iw)':-2",
+    '-vf', opts?.vf ?? "scale='min(1280,iw)':-2",
     '-c:v', 'libx264',
     '-preset', 'veryfast',
     '-crf', '23',

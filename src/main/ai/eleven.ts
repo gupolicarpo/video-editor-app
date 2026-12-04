@@ -149,3 +149,112 @@ export async function elevenIsolate(payload: IsolatePayload): Promise<IsolateRes
     }
   }
 }
+
+export async function elevenVoices(): Promise<{
+  ok: boolean
+  voices?: Array<{ id: string; name: string; category: string }>
+  error?: string
+}> {
+  const key = loadSettings().elevenApiKey
+  if (!key) return { ok: false, error: 'sem chave' }
+  try {
+    const res = await fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': key } })
+    if (!res.ok) {
+      const body = await res.text()
+      log(`voices ERRO ${res.status}: ${body.slice(0, 300)}`)
+      return { ok: false, error: `ElevenLabs ${res.status}: ${body.slice(0, 300)}` }
+    }
+    type V = { voice_id: string; name: string; category?: string }
+    const j = (await res.json()) as { voices?: V[] }
+    const all = new Map<string, V>()
+    for (const v of j.voices ?? []) all.set(v.voice_id, v)
+    log(`voices v1: ${all.size}`)
+    // v2 is paginated and also lists voices the v1 call can leave out.
+    try {
+      let token = ''
+      for (let page = 0; page < 10; page++) {
+        const r2 = await fetch(
+          `https://api.elevenlabs.io/v2/voices?page_size=100${token ? `&next_page_token=${encodeURIComponent(token)}` : ''}`,
+          { headers: { 'xi-api-key': key } }
+        )
+        if (!r2.ok) {
+          log(`voices v2 HTTP ${r2.status}: ${(await r2.text()).slice(0, 200)}`)
+          break
+        }
+        const j2 = (await r2.json()) as { voices?: V[]; has_more?: boolean; next_page_token?: string }
+        for (const v of j2.voices ?? []) all.set(v.voice_id, v)
+        if (!j2.has_more || !j2.next_page_token) break
+        token = j2.next_page_token
+      }
+    } catch (e) {
+      log(`voices v2 EXCECAO: ${(e as Error).message}`)
+    }
+    log(`voices total: ${all.size}`)
+    const voices = [...all.values()].map((v) => ({ id: v.voice_id, name: v.name, category: v.category ?? '' }))
+    return { ok: true, voices }
+  } catch (e) {
+    log(`voices EXCECAO: ${(e as Error).message}`)
+    return { ok: false, error: (e as Error).message }
+  }
+}
+
+export interface TtsPayload {
+  text: string
+  voiceId: string
+  modelId: string
+  stability: number
+  similarity: number
+  style: number
+  speed: number
+  outDir: string
+}
+
+export async function elevenTts(p: TtsPayload): Promise<IsolateResult> {
+  log(`--- tts: voz=${p.voiceId} modelo=${p.modelId} chars=${p.text.length}`)
+  const key = loadSettings().elevenApiKey
+  if (!key) return { ok: false, error: 'Configure a API key do ElevenLabs em ⚙ Configurações.' }
+  const body = JSON.stringify({
+    text: p.text,
+    model_id: p.modelId,
+    voice_settings: {
+      stability: p.stability,
+      similarity_boost: p.similarity,
+      style: p.style,
+      use_speaker_boost: true,
+      speed: p.speed
+    }
+  })
+  const call = (fmt: string): Promise<Response> =>
+    fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(p.voiceId)}?output_format=${fmt}`, {
+      method: 'POST',
+      headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+      body
+    })
+  try {
+    let res = await call('mp3_44100_192')
+    if (!res.ok && res.status >= 400 && res.status < 500) {
+      const txt = await res.text()
+      if (/format|subscription|tier|plan/i.test(txt)) {
+        log(`192 recusado (${res.status}), tentando 128: ${txt.slice(0, 200)}`)
+        res = await call('mp3_44100_128')
+      } else {
+        log(`tts ERRO ${res.status}: ${txt.slice(0, 300)}`)
+        return { ok: false, error: `ElevenLabs ${res.status}: ${txt.slice(0, 300)}` }
+      }
+    }
+    if (!res.ok) {
+      const txt = await res.text()
+      log(`tts ERRO ${res.status}: ${txt.slice(0, 300)}`)
+      return { ok: false, error: `ElevenLabs ${res.status}: ${txt.slice(0, 300)}` }
+    }
+    const bytes = Buffer.from(await res.arrayBuffer())
+    if (!existsSync(p.outDir)) mkdirSync(p.outDir, { recursive: true })
+    const out = join(p.outDir, `narracao-${Date.now()}.mp3`)
+    writeFileSync(out, bytes)
+    log(`tts SAIDA: ${out} (${bytes.length} bytes)`)
+    return { ok: true, mediaPath: out }
+  } catch (e) {
+    log(`tts EXCECAO: ${(e as Error).message}`)
+    return { ok: false, error: (e as Error).message }
+  }
+}

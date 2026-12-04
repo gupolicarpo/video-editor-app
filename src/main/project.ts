@@ -19,6 +19,34 @@ function autosavePath(): string {
 // external ones (e.g. the MCP server editing the project).
 let lastWritten = ''
 
+// Conflict bookkeeping.
+//   lastKnown        — on-disk content the renderer's state is based on
+//   pendingExternal  — an external write the renderer has not applied yet
+//   externalGeneration — increments on every external write, so a save that
+//                        STARTED before it can be recognised as stale
+//
+// Without this, an autosave already in flight when the MCP wrote the project
+// landed afterwards and silently erased the external edit; the watcher, which
+// compares against the app's own write, never reloaded it.
+let lastKnown = ''
+let pendingExternal: string | null = null
+let externalGeneration = 0
+
+export function currentExternalGeneration(): number {
+  return externalGeneration
+}
+
+/**
+ * The renderer applied an external change (or re-read the file). Only now may
+ * an autosave overwrite the on-disk content: until this runs, `writeAutosave`
+ * refuses, because the local state does not include the external edit yet.
+ */
+export function confirmExternalApplied(): void {
+  if (pendingExternal === null) return
+  lastKnown = pendingExternal
+  pendingExternal = null
+}
+
 export async function saveProjectDialog(win: BrowserWindow, data: unknown): Promise<string | null> {
   const res = await dialog.showSaveDialog(win, {
     title: 'Salvar projeto',
@@ -43,6 +71,8 @@ export async function openProjectDialog(win: BrowserWindow): Promise<unknown | n
 export interface AutosaveResult {
   ok: boolean
   error?: string
+  /** The write was refused because the file changed outside the app. */
+  conflict?: boolean
 }
 
 // Rolling timestamped snapshots, kept alongside the single .bak the atomic
@@ -87,10 +117,55 @@ function writeSnapshot(contents: string, clipCount: number): void {
   }
 }
 
-export function writeAutosave(data: unknown): AutosaveResult {
+export function writeAutosave(data: unknown, force = false, generation?: number): AutosaveResult {
   try {
     const s = JSON.stringify(data)
+    if (!force) {
+      // A change that arrived after this save was prepared wins. Without the
+      // generation check, a save already in flight would still overwrite it.
+      if (typeof generation === 'number' && generation !== externalGeneration) {
+        return {
+          ok: false,
+          conflict: true,
+          error:
+            'O projeto foi alterado por fora (Codex/MCP) depois que esta edição começou. ' +
+            'Recarregue do disco ou mantenha a sua versão.'
+        }
+      }
+      if (pendingExternal !== null) {
+        return {
+          ok: false,
+          conflict: true,
+          error:
+            'O projeto foi alterado por fora (Codex/MCP) e ainda não foi recarregado. ' +
+            'Recarregue do disco ou mantenha a sua versão.'
+        }
+      }
+      // Belt and suspenders: if the watcher ever misses an event, the file on
+      // disk is no longer the content this state is based on.
+      const p = autosavePath()
+      if (existsSync(p)) {
+        let disk = ''
+        try {
+          disk = readFileSync(p, 'utf-8')
+        } catch {
+          /* unreadable: let the write repair it */
+        }
+        if (disk && disk !== s && disk !== lastKnown) {
+          return {
+            ok: false,
+            conflict: true,
+            error:
+              'O projeto foi alterado por fora (Codex/MCP). ' +
+              'Recarregue do disco ou mantenha a sua versão.'
+          }
+        }
+      }
+    }
     lastWritten = s
+    lastKnown = s
+    // "Manter o meu" is the user taking responsibility for the overwrite.
+    if (force) pendingExternal = null
     writeFileAtomic(autosavePath(), s, true)
     const clips = (data as { clips?: unknown[] })?.clips
     writeSnapshot(s, Array.isArray(clips) ? clips.length : 0)
@@ -142,15 +217,23 @@ export function loadSnapshot(file: string): unknown | null {
 export function readAutosave(): unknown | null {
   const primary = autosavePath()
   for (const candidate of [primary, `${primary}.bak`]) {
+    let s = ''
     try {
-      if (existsSync(candidate)) {
-        const s = readFileSync(candidate, 'utf-8')
-        const data = JSON.parse(s)
-        if (candidate !== primary) writeFileAtomic(primary, s)
-        lastWritten = s
-        return data
-      }
+      if (!existsSync(candidate)) continue
+      s = readFileSync(candidate, 'utf-8')
+      const data = JSON.parse(s)
+      if (candidate !== primary) writeFileAtomic(primary, s)
+      lastWritten = s
+      lastKnown = s
+      pendingExternal = null
+      return data
     } catch {
+      // Corrupt content is still "known": autosave may replace it (the .bak
+      // keeps the previous copy) instead of refusing forever.
+      if (s) {
+        lastWritten = s
+        lastKnown = s
+      }
       /* try the backup */
     }
   }
@@ -221,12 +304,16 @@ export function deleteSession(file: string): boolean {
 }
 
 // Watch the autosave file for EXTERNAL changes (the MCP server) and notify.
-export function watchProjectFile(onExternalChange: (data: unknown) => void): void {
+// Returns a disposer (used by tests; the app keeps the watcher for its lifetime).
+export function watchProjectFile(
+  onExternalChange: (data: unknown, generation: number) => void
+): () => void {
   const p = autosavePath()
   const name = basename(p)
   let timer: NodeJS.Timeout | null = null
+  let watcher: ReturnType<typeof watch> | null = null
   try {
-    watch(dirname(p), (_evt, fname) => {
+    watcher = watch(dirname(p), (_evt, fname) => {
       if (fname && fname !== name) return
       if (timer) clearTimeout(timer)
       timer = setTimeout(() => {
@@ -234,8 +321,13 @@ export function watchProjectFile(onExternalChange: (data: unknown) => void): voi
           if (!existsSync(p)) return
           const s = readFileSync(p, 'utf-8')
           if (s && s !== lastWritten) {
+            // Parse BEFORE claiming the change: an unparsable file must not
+            // leave the app permanently "pending" an edit it can't apply.
+            const data = JSON.parse(s)
             lastWritten = s
-            onExternalChange(JSON.parse(s))
+            pendingExternal = s
+            externalGeneration += 1
+            onExternalChange(data, externalGeneration)
           }
         } catch {
           /* ignore */
@@ -244,5 +336,13 @@ export function watchProjectFile(onExternalChange: (data: unknown) => void): voi
     })
   } catch {
     /* directory watch unsupported; ignore */
+  }
+  return () => {
+    if (timer) clearTimeout(timer)
+    try {
+      watcher?.close()
+    } catch {
+      /* already closed */
+    }
   }
 }

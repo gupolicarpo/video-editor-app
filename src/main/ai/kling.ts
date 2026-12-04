@@ -38,7 +38,7 @@ function b64url(input: Buffer | string): string {
   return Buffer.from(input).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-function klingJwt(accessKey: string, secretKey: string): string {
+export function klingJwt(accessKey: string, secretKey: string): string {
   const header = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
   const now = Math.floor(Date.now() / 1000)
   const payload = b64url(JSON.stringify({ iss: accessKey, exp: now + 1800, nbf: now - 5 }))

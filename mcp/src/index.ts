@@ -11,12 +11,15 @@ import {
   durationOf,
   genId,
   audioCacheDir,
+  userDataDir,
   type ProjectData,
   type Clip
 } from './project'
 import { renderProject } from './render'
 import { generateSeedance } from './seedance'
 import { renderHyperframesFx } from './hyperframes'
+import { elevenTts } from './eleven'
+import { join } from 'path'
 
 const server = new McpServer({ name: 'video-editor', version: '0.2.0' })
 
@@ -129,6 +132,68 @@ server.registerTool(
     else p.tracks.push(track)
     saveProject(p)
     return ok(`Faixa criada [${track.id}] ${track.name}`)
+  }
+)
+
+server.registerTool(
+  'generate_narration',
+  {
+    title: 'Gerar narração (ElevenLabs)',
+    description:
+      'Gera fala com o ElevenLabs (chave salva no app) e coloca o áudio na timeline em `start` (segundos), ' +
+      'numa faixa de áudio livre naquele intervalo (cria uma faixa nova se nenhuma estiver livre). ' +
+      'Defaults de voz: estabilidade 0.63, similaridade 0.75, estilo 0.10, velocidade 1.0, modelo eleven_multilingual_v2. ' +
+      'Gasta caracteres da conta do usuário. Retorna o id do clipe, da mídia e a duração gerada.',
+    inputSchema: {
+      text: z.string().min(1),
+      voiceId: z.string().describe('ID da voz no ElevenLabs'),
+      start: z.number().min(0),
+      trackId: z.string().optional().describe('Faixa de áudio específica; omitido = primeira faixa livre'),
+      modelId: z.string().optional(),
+      stability: z.number().min(0).max(1).optional(),
+      similarity: z.number().min(0).max(1).optional(),
+      style: z.number().min(0).max(1).optional(),
+      speed: z.number().min(0.7).max(1.2).optional()
+    }
+  },
+  async (a) => {
+    try {
+      const path = await elevenTts({ ...a, outDir: join(userDataDir(), 'generated', 'eleven') })
+      const meta = await prepareMedia(path, audioCacheDir())
+      const p = loadProject()
+      const mediaId = genId()
+      p.media.push({
+        id: mediaId,
+        name: path.split(/[\\/]/).pop() || path,
+        path,
+        audioPath: meta.audioPath,
+        audioPaths: meta.audioPaths,
+        type: meta.type,
+        duration: meta.duration,
+        width: meta.width,
+        height: meta.height,
+        hasAudio: meta.hasAudio,
+        hasVideo: meta.hasVideo,
+        fps: meta.fps
+      })
+      const dur = meta.duration
+      const free = (tid: string): boolean =>
+        !p.clips.some((c) => c.trackId === tid && c.start < a.start + dur - 0.001 && c.start + c.duration > a.start + 0.001)
+      let trackId = a.trackId && p.tracks.some((t) => t.id === a.trackId) ? a.trackId : undefined
+      if (!trackId) trackId = p.tracks.find((t) => t.kind === 'audio' && !t.locked && !t.muted && free(t.id))?.id
+      if (!trackId) {
+        const count = p.tracks.filter((t) => t.kind === 'audio').length + 1
+        const track = { id: genId(), kind: 'audio' as const, name: `Áudio ${count}` }
+        p.tracks.push(track)
+        trackId = track.id
+      }
+      const clip = baseClip({ mediaId, trackId, type: 'audio', start: a.start, duration: dur, inPoint: 0 })
+      p.clips.push(clip)
+      saveProject(p)
+      return ok(`Narração [${clip.id}] mídia [${mediaId}] faixa ${trackId} ${a.start.toFixed(2)}→${(a.start + dur).toFixed(2)}s (${dur.toFixed(2)}s) · ${path}`)
+    } catch (e: any) {
+      return fail(`Falha na narração: ${e?.message || e}`)
+    }
   }
 )
 

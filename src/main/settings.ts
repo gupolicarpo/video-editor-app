@@ -14,10 +14,15 @@ const ENCRYPTED_FIELDS = [
   'openaiApiKey',
   'klingAccessKey',
   'klingSecretKey',
-  'elevenApiKey',
+  'klingApiKey',
   'higgsfieldKeyId',
   'higgsfieldKeySecret'
 ] as const
+// Were encrypted once, now stored plain so the MCP (plain Node, no safeStorage)
+// can use them — e.g. elevenApiKey for generate_narration. Still DECRYPTED on
+// load, so an old `enc:` value keeps working and is written back plain on the
+// next save.
+const LEGACY_ENCRYPTED_FIELDS = ['elevenApiKey'] as const
 const ENC_PREFIX = 'enc:'
 
 function encryptField(value: string): string {
@@ -69,6 +74,9 @@ export interface Settings {
   // Kling developer API (JWT: access key + secret) — for direct API calls (gap fill etc.)
   klingAccessKey: string
   klingSecretKey: string
+  // Kling API Key (nova API Omni, Bearer direto) + elementos de avatar criados
+  klingApiKey: string
+  klingElements: { name: string; id: string }[]
   // Higgsfield (uma chave com duas partes: ID e Secret, criadas em console.higgsfield.ai)
   higgsfieldKeyId: string
   higgsfieldKeySecret: string
@@ -103,6 +111,8 @@ const defaults: Settings = {
   openaiApiKey: '',
   klingAccessKey: '',
   klingSecretKey: '',
+  klingApiKey: '',
+  klingElements: [],
   higgsfieldKeyId: '',
   higgsfieldKeySecret: '',
   budgetTotalUsd: 10,
@@ -132,7 +142,7 @@ export function loadSettings(): Settings {
           merged.seedanceTosEndpoint = defaults.seedanceTosEndpoint
         }
       }
-      for (const f of ENCRYPTED_FIELDS) merged[f] = decryptField(merged[f])
+      for (const f of [...ENCRYPTED_FIELDS, ...LEGACY_ENCRYPTED_FIELDS]) merged[f] = decryptField(merged[f])
       return merged
     }
   } catch {

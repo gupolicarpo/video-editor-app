@@ -122,6 +122,8 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
   const camPipRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const screenStreamRef = useRef<MediaStream | null>(null)
+  // as fontes moram em refs; isto força o redesenho do botão quando uma abre
+  const [, setFontesVer] = useState(0)
   const recRef = useRef<MediaRecorder | null>(null)
   const screenRecRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -195,6 +197,7 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
           return
         }
         streamRef.current = stream
+        setFontesVer((v) => v + 1)
         // In screen mode the big preview belongs to the screen; the camera goes
         // to the round PiP instead.
         if (mode === 'cam' && videoRef.current) videoRef.current.srcObject = stream
@@ -330,6 +333,7 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
           }
         }
         screenStreamRef.current = stream
+        setFontesVer((v) => v + 1)
         if (videoRef.current) videoRef.current.srcObject = stream
         if (mode === 'screen' && camPipRef.current && streamRef.current)
           camPipRef.current.srcObject = streamRef.current
@@ -399,13 +403,41 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
     }
   }, [recording])
 
+  // A fonte que o modo atual grava. O botão olhava só a câmera: com ela ocupada,
+  // nem o "Só tela" (que não usa câmera) deixava gravar.
+  const fontePronta =
+    mode === 'cam'
+      ? !!streamRef.current
+      : mode === 'screenonly'
+        ? !!screenStreamRef.current
+        : !!streamRef.current && !!screenStreamRef.current
+
+  // Qualquer falha ao iniciar tem de aparecer no painel. Sem isto o clique
+  // morria calado — foi assim que uma junction de `recordings` apontando para
+  // um drive desconectado virou "o botão Gravar não faz nada".
   const start = async (): Promise<void> => {
+    try {
+      await iniciar()
+    } catch (e) {
+      recRef.current = null
+      screenRecRef.current = null
+      setRecording(false)
+      const msg = ((e as Error)?.message || String(e)).replace(
+        /^Error invoking remote method '[^']+': (?:Error: )?/,
+        ''
+      )
+      setError('Não começou a gravar: ' + msg)
+    }
+  }
+
+  const iniciar = async (): Promise<void> => {
     // Screen-only records the desktop feed (mic already grafted on); every
     // other mode records the camera stream as the primary take.
     const stream = mode === 'screenonly' ? screenStreamRef.current : streamRef.current
-    if (!stream) return
+    if (!stream) throw new Error(mode === 'screenonly' ? 'a captura de tela ainda não abriu' : 'a câmera ainda não abriu')
     const dual = mode === 'screen'
-    if (dual && !screenStreamRef.current) return
+    if (dual && !screenStreamRef.current) throw new Error('a captura de tela ainda não abriu')
+    setError('')
     chunksRef.current = []
     screenChunksRef.current = []
     // H.264 em Matroska usa o codificador de HARDWARE (NVENC). O VP9 nao tem
@@ -839,7 +871,7 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
             </button>
           )}
           {!recording ? (
-            <button className="btn btn-primary" onClick={() => void start()} disabled={!streamRef.current || !!busy}>
+            <button className="btn btn-primary" onClick={() => void start()} disabled={!fontePronta || !!busy}>
               {savedCount > 0 ? '● Gravar de novo' : '● Gravar'}
             </button>
           ) : (

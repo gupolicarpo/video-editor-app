@@ -1,5 +1,8 @@
 import { spawn } from 'child_process'
-import { existsSync, mkdirSync, writeFileSync, unlinkSync, createWriteStream, WriteStream } from 'fs'
+import {
+  existsSync, mkdirSync, writeFileSync, unlinkSync, createWriteStream, WriteStream,
+  lstatSync, readlinkSync
+} from 'fs'
 import { join, basename } from 'path'
 import { ffmpegBin, probeMedia } from './ffmpeg'
 
@@ -34,8 +37,7 @@ export async function saveRecording(
   fps = 30,
   hasAudio = true
 ): Promise<SavedRecording> {
-  const outDir = join(dir, 'recordings')
-  if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true })
+  const outDir = pastaGravacoes(dir)
   const raw = join(outDir, `${baseName}.webm`)
   writeFileSync(raw, bytes)
   return normalizeRecording(dir, raw, baseName, fps, hasAudio)
@@ -53,9 +55,32 @@ export async function saveRecording(
  */
 const fluxos = new Map<string, { stream: WriteStream; raw: string; fila: Promise<void> }>()
 
-export function openRecordingStream(dir: string, baseName: string): string {
+/**
+ * Pasta das gravações. Ela pode ser uma junction para outro drive (o usuário
+ * mandou as gravações para um disco externo). Se esse drive some ou troca de
+ * letra, a junction fica pendurada: `existsSync` diz false, `mkdirSync` lança
+ * ENOENT e o botão Gravar morria calado. Aqui o erro sai com o destino escrito.
+ */
+export function pastaGravacoes(dir: string): string {
   const outDir = join(dir, 'recordings')
-  if (!existsSync(outDir)) mkdirSync(outDir, { recursive: true })
+  if (existsSync(outDir)) return outDir
+  let destino: string | null = null
+  try {
+    if (lstatSync(outDir).isSymbolicLink()) destino = readlinkSync(outDir)
+  } catch { /* não existe nem como link: criar normalmente */ }
+  if (destino !== null) {
+    throw new Error(
+      `a pasta de gravações (${outDir}) aponta para ${destino.replace(/^\\\\\?\\/, '')}, ` +
+        'que não existe — o drive foi desconectado ou mudou de letra. ' +
+        'Reconecte o drive ou refaça o atalho para o drive certo.'
+    )
+  }
+  mkdirSync(outDir, { recursive: true })
+  return outDir
+}
+
+export function openRecordingStream(dir: string, baseName: string): string {
+  const outDir = pastaGravacoes(dir)
   const raw = join(outDir, `${baseName}.webm`)
   const id = `${baseName}-${Date.now()}`
   fluxos.set(id, { stream: createWriteStream(raw), raw, fila: Promise.resolve() })

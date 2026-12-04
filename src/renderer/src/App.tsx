@@ -13,6 +13,20 @@ import { RecordPanel } from './components/RecordPanel'
 import { useEditor } from './store'
 import type { ProjectData } from './types'
 
+// Replace the editor state with an external (Codex/MCP) project, keeping the
+// playhead and the selection where the user left them.
+function loadExternalProject(data: ProjectData): void {
+  const before = useEditor.getState()
+  useEditor.getState().loadProject(data, true)
+  const after = useEditor.getState()
+  const alive = before.selectedClipIds.filter((id) => after.clips.some((c) => c.id === id))
+  const primary =
+    before.selectedClipId && alive.includes(before.selectedClipId)
+      ? before.selectedClipId
+      : (alive[0] ?? null)
+  useEditor.setState({ playhead: before.playhead, selectedClipIds: alive, selectedClipId: primary })
+}
+
 export default function App(): JSX.Element {
   const [libTab, setLibTab] = useState<LibTab>('arquivos')
   const [inspectorTabRequest, setInspectorTabRequest] = useState<{ tab: InspTab; nonce: number } | null>(
@@ -29,6 +43,10 @@ export default function App(): JSX.Element {
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
   const [saveError, setSaveError] = useState('')
   const [externalEditApplied, setExternalEditApplied] = useState(false)
+  // An autosave was refused because the file changed outside the app; the user
+  // has to pick a side before any write happens. See project.ts.
+  const [saveConflict, setSaveConflict] = useState(false)
+  const externalGen = useRef(0)
   const splitAtPlayhead = useEditor((s) => s.splitAtPlayhead)
   const selectedClipId = useEditor((s) => s.selectedClipId)
   const setPlaying = useEditor((s) => s.setPlaying)
@@ -237,6 +255,11 @@ export default function App(): JSX.Element {
         useEditor.getState().loadProject(data as ProjectData)
       }
     })
+    // The generation a save must match. If an external edit already happened
+    // before this effect ran, the value here is already past it.
+    window.api.autosaveGeneration().then((gen) => {
+      externalGen.current = gen
+    })
   }, [])
 
   // Lazily compute waveforms for audio media that don't have peaks yet.
@@ -347,12 +370,28 @@ export default function App(): JSX.Element {
 
   // Live-reload when Claude (via the MCP server) edits the project file.
   useEffect(() => {
-    return window.api.onProjectExternalChange((data) => {
-      if (data) {
-        useEditor.getState().loadProject(data as ProjectData, true)
-        setExternalEditApplied(true)
-        setSaveStatus('saved')
+    return window.api.onProjectExternalChange((payload) => {
+      if (!payload?.data) return
+      // The generation a save must match: one prepared before this change is
+      // refused by the main process instead of overwriting the external edit.
+      externalGen.current = payload.gen
+      try {
+        loadExternalProject(payload.data as ProjectData)
+      } catch (error) {
+        // Leave the edit pending on purpose: saving over a project we could not
+        // even load would be worse than showing the error.
+        setSaveStatus('error')
+        setSaveError(
+          'Não consegui aplicar a edição externa: ' +
+            (error instanceof Error ? error.message : String(error))
+        )
+        return
       }
+      // Confirmed applied — from here on autosave may write the merged state.
+      void window.api.autosaveApplied()
+      setExternalEditApplied(true)
+      setSaveConflict(false)
+      setSaveStatus('saved')
     })
   }, [])
 
@@ -369,14 +408,27 @@ export default function App(): JSX.Element {
 
     async function runSave(): Promise<void> {
       if (cancelled) return
+      // Capture the generation BEFORE serializing: if an external edit lands
+      // while this save is in flight, main refuses it instead of clobbering.
+      const gen = externalGen.current
       const data = useEditor.getState().serialize()
       const serialized = JSON.stringify(data)
       setSaveStatus('saving')
       setSaveError('')
       try {
-        const result = await window.api.autosaveWrite(data)
+        const result = await window.api.autosaveWrite(data, false, gen)
         if (cancelled) return
-        if (!result.ok) throw new Error(result.error || 'Falha ao salvar o projeto.')
+        if (!result.ok) {
+          if (result.conflict) {
+            // Never retry over the external edit: wait for the user to choose.
+            setSaveStatus('error')
+            setSaveError(result.error || 'O projeto mudou por fora (Codex/MCP).')
+            setSaveConflict(true)
+            return
+          }
+          throw new Error(result.error || 'Falha ao salvar o projeto.')
+        }
+        setSaveConflict(false)
         if (JSON.stringify(useEditor.getState().serialize()) === serialized) {
           useEditor.getState().markClean()
           setSaveStatus('saved')
@@ -398,6 +450,48 @@ export default function App(): JSX.Element {
     }
   }, [dirty])
 
+  // "Recarregar do disco": discard the local state in favour of what is on disk
+  // (the external edit). The undo history keeps the local version reachable.
+  async function reloadFromDisk(): Promise<void> {
+    const data = await window.api.autosaveRead()
+    if (!data) {
+      setSaveError('Não consegui ler o projeto do disco.')
+      return
+    }
+    try {
+      loadExternalProject(data as ProjectData)
+    } catch (error) {
+      setSaveError(
+        'O projeto no disco não pôde ser carregado: ' +
+          (error instanceof Error ? error.message : String(error))
+      )
+      return
+    }
+    externalGen.current = await window.api.autosaveGeneration()
+    void window.api.autosaveApplied()
+    setSaveConflict(false)
+    setExternalEditApplied(false)
+    setSaveStatus('saved')
+  }
+
+  // "Manter o meu": the user takes responsibility for overwriting the external
+  // edit. Force is deliberate, not a retry.
+  async function keepMine(): Promise<void> {
+    setSaveStatus('saving')
+    setSaveError('')
+    try {
+      const res = await window.api.autosaveWrite(useEditor.getState().serialize(), true)
+      if (!res.ok) throw new Error(res.error || 'Falha ao salvar o projeto.')
+      externalGen.current = await window.api.autosaveGeneration()
+      useEditor.getState().markClean()
+      setSaveConflict(false)
+      setSaveStatus('saved')
+    } catch (error) {
+      setSaveStatus('error')
+      setSaveError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
   return (
     <div className="app">
       <Toolbar
@@ -412,6 +506,13 @@ export default function App(): JSX.Element {
         onOpenSessions={() => setShowSessions(true)}
         onOpenRecord={() => setShowRecord(true)}
       />
+      {saveConflict && (
+        <div className="codex-change-banner">
+          <span>O projeto mudou por fora (Codex/MCP).</span>
+          <button onClick={() => void reloadFromDisk()}>Recarregar do disco</button>
+          <button onClick={() => void keepMine()}>Manter o meu</button>
+        </div>
+      )}
       {externalEditApplied && (
         <div className="codex-change-banner">
           <span>Alteração do Codex aplicada.</span>

@@ -270,7 +270,8 @@ function asUrl(value: unknown): string | undefined {
 }
 
 async function download(url: string, prefix: string, extension: string): Promise<string> {
-  const response = await fetch(url)
+  // A download can be tens of MB; give it room but never let it hang forever.
+  const response = await fetch(url, { signal: AbortSignal.timeout(600_000) })
   if (!response.ok) throw new Error(`Download falhou HTTP ${response.status}`)
   const out = join(mediaOutputDir(), `${prefix}-${genId()}${extension}`)
   writeFileSync(out, Buffer.from(await response.arrayBuffer()))
@@ -278,7 +279,7 @@ async function download(url: string, prefix: string, extension: string): Promise
 }
 
 async function fetchJson(url: string, init: RequestInit): Promise<any> {
-  const response = await fetch(url, init)
+  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(120_000) })
   const text = await response.text()
   let json: any
   try {

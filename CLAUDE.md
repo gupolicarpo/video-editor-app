@@ -192,6 +192,11 @@ dele e ficam **só na máquina** (`settings.json`).
 - **O Chromium guarda os Blobs em `blob_storage/<uuid>/` numerados em ordem.** Foi assim que a
   gravação perdida foi recuperada: concatenar 0..301 em ordem numérica devolve um WebM válido
   (o arquivo `0` traz o mágico EBML `1a45dfa3`). Vale lembrar disso antes de dar algo por perdido.
+- **`userData\recordings` é uma junction para um drive externo** (era `G:`, hoje `D:\video-editor-app\recordings`).
+  Quando o drive some ou muda de letra, a junction fica pendurada, `mkdirSync` lança ENOENT no
+  `record:streamOpen` e o botão Gravar "não fazia nada" (o `start()` não tinha `try/catch`). Agora
+  `pastaGravacoes()` diz o destino quebrado e o painel mostra o erro. Conserto: refazer a junction
+  (`cmd /c rmdir` no link + `mklink /J`).
 - **`getSettings().frameRate` é o que foi PEDIDO, não o que chega.** O medidor de fps ao vivo conta
   quadros com `requestVideoFrameCallback` num `<video>` de 2×2 sempre montado — o preview grande some
   quando o painel vira barra compacta, que é justamente como se grava jogo.
