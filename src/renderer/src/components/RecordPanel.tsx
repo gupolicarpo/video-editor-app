@@ -97,8 +97,9 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
   // Manual collapse to the compact bar, on demand — not only during recording.
   const [collapsed, setCollapsed] = useState(false)
   // 'cam' = webcam only · 'screen' = screen + camera PiP (tutorial) ·
-  // 'screenonly' = screen with mic, no camera at all.
-  const [mode, setMode] = useState<'cam' | 'screen' | 'screenonly'>('cam')
+  // 'screenonly' = screen with mic, no camera at all · 'audio' = só o
+  // microfone (regravar narração), sem câmera nem tela.
+  const [mode, setMode] = useState<'cam' | 'screen' | 'screenonly' | 'audio'>('cam')
   // Both screen modes share the desktop-capture plumbing; only the camera PiP
   // and where the mic rides differ. This keeps every `mode === 'screen'` guard
   // that concerns the desktop feed working for the new mode too.
@@ -122,6 +123,10 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
   const camPipRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const screenStreamRef = useRef<MediaStream | null>(null)
+  // Só áudio: o stream só do microfone
+  const micStreamRef = useRef<MediaStream | null>(null)
+  // agulha no clique de Gravar: a fala entra AQUI, mesmo se a agulha andar
+  const agulhaRef = useRef(0)
   // as fontes moram em refs; isto força o redesenho do botão quando uma abre
   const [, setFontesVer] = useState(0)
   const recRef = useRef<MediaRecorder | null>(null)
@@ -133,6 +138,7 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
   const screenFpsRef = useRef(30)
   const addRecording = useEditor((s) => s.addRecording)
   const addDualRecording = useEditor((s) => s.addDualRecording)
+  const addAudioRecording = useEditor((s) => s.addAudioRecording)
 
   // Device labels stay empty until a capture permission is granted, so we take a
   // throwaway stream first to unlock the names. Use AUDIO ONLY: opening video
@@ -177,6 +183,14 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
     // Screen-only never touches the camera — the mic is captured alongside the
     // desktop feed instead (see the screen-capture effect). Opening the camera
     // here would just spin it up for nothing and could collide with Broadcast.
+    if (mode === 'audio') {
+      // Só áudio nunca usa a câmera: a que estava aberta é desligada.
+      streamRef.current?.getTracks().forEach((t) => t.stop())
+      streamRef.current = null
+      if (videoRef.current) videoRef.current.srcObject = null
+      if (medidorRef.current) medidorRef.current.srcObject = null
+      return
+    }
     if (!camId || mode === 'screenonly') return
     let cancelled = false
     ;(async () => {
@@ -224,6 +238,36 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
       cancelled = true
     }
   }, [camId, micId, res, mode])
+
+  // Só áudio: abre só o microfone, com as MESMAS constraints do modo câmera
+  // (a fala nova tem de soar igual às gravações com webcam).
+  useEffect(() => {
+    if (mode !== 'audio') return
+    let cancelled = false
+    ;(async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: micId ? { deviceId: { exact: micId }, echoCancellation: false, noiseSuppression: false } : true
+        })
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop())
+          return
+        }
+        micStreamRef.current = stream
+        setLive('')
+        setError('')
+        setFontesVer((v) => v + 1)
+      } catch (e) {
+        setError('Não abriu o microfone: ' + (e as Error).message)
+      }
+    })()
+    return () => {
+      cancelled = true
+      micStreamRef.current?.getTracks().forEach((t) => t.stop())
+      micStreamRef.current = null
+    }
+  }, [mode, micId])
 
   useEffect(() => {
     if (!recording) return
@@ -406,7 +450,9 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
   // A fonte que o modo atual grava. O botão olhava só a câmera: com ela ocupada,
   // nem o "Só tela" (que não usa câmera) deixava gravar.
   const fontePronta =
-    mode === 'cam'
+    mode === 'audio'
+      ? !!micStreamRef.current
+      : mode === 'cam'
       ? !!streamRef.current
       : mode === 'screenonly'
         ? !!screenStreamRef.current
@@ -433,8 +479,16 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
   const iniciar = async (): Promise<void> => {
     // Screen-only records the desktop feed (mic already grafted on); every
     // other mode records the camera stream as the primary take.
-    const stream = mode === 'screenonly' ? screenStreamRef.current : streamRef.current
-    if (!stream) throw new Error(mode === 'screenonly' ? 'a captura de tela ainda não abriu' : 'a câmera ainda não abriu')
+    const stream =
+      mode === 'audio' ? micStreamRef.current : mode === 'screenonly' ? screenStreamRef.current : streamRef.current
+    if (!stream)
+      throw new Error(
+        mode === 'audio'
+          ? 'o microfone ainda não abriu'
+          : mode === 'screenonly'
+            ? 'a captura de tela ainda não abriu'
+            : 'a câmera ainda não abriu'
+      )
     const dual = mode === 'screen'
     if (dual && !screenStreamRef.current) throw new Error('a captura de tela ainda não abriu')
     setError('')
@@ -448,6 +502,7 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
     // Os pedaços vão para o disco assim que chegam. Antes eles ficavam num
     // array e viravam um Blob único no fim: com mais de ~2 GB (12 min de tela
     // a 14 Mbps) o arrayBuffer() falhava e a gravação inteira se perdia.
+    agulhaRef.current = useEditor.getState().playhead
     const stampFluxo = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
     filaRef.current = Promise.resolve()
     const grava = (id: string | null, b: Blob): void => {
@@ -457,9 +512,12 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
         .then((buf) => window.api.recordStreamChunk(id, buf))
         .catch(() => { /* um pedaço perdido não pode derrubar a gravação */ })
     }
-    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 12_000_000 })
+    const rec =
+      mode === 'audio'
+        ? new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus', audioBitsPerSecond: 192_000 })
+        : new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 12_000_000 })
     fluxoRef.current = await window.api.recordStreamOpen(
-      mode === 'screenonly' ? `tela-${stampFluxo}` : `gravacao-${stampFluxo}`
+      mode === 'audio' ? `fala-${stampFluxo}` : mode === 'screenonly' ? `tela-${stampFluxo}` : `gravacao-${stampFluxo}`
     )
     rec.ondataavailable = (e) => e.data.size && grava(fluxoRef.current, e.data)
     recRef.current = rec
@@ -487,7 +545,7 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
       rec.start(1000)
     }
     // no modo duplo o que desaba e a TELA, nao a camera — mede a tela
-    if (medidorRef.current) medidorRef.current.srcObject = screenStreamRef.current ?? stream
+    if (medidorRef.current) medidorRef.current.srcObject = mode === 'audio' ? null : screenStreamRef.current ?? stream
     setElapsed(0)
     setFpsVivo(0)
     setFpsMin(0)
@@ -552,11 +610,13 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
       if (!id) throw new Error('gravação sem arquivo aberto')
       // Screen-only: the recorded stream is the desktop feed, so its fps and
       // its (grafted-on) mic track are what matter — not the camera's.
-      const primary = mode === 'screenonly' ? screenStreamRef.current : streamRef.current
+      const audioOnly = mode === 'audio'
+      const primary = audioOnly ? micStreamRef.current : mode === 'screenonly' ? screenStreamRef.current : streamRef.current
       const res = await window.api.recordStreamClose({
         id,
         fps: mode === 'screenonly' ? screenFpsRef.current : fpsRef.current,
-        hasAudio: (primary?.getAudioTracks().length ?? 0) > 0
+        hasAudio: (primary?.getAudioTracks().length ?? 0) > 0,
+        audioOnly
       })
       fluxoRef.current = null
       if (!res.ok || !res.rec) {
@@ -570,15 +630,16 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
         id: nanoid(8),
         name: rec.path.split(/[\\/]/).pop() ?? 'gravação',
         path: rec.path,
-        type: 'video',
+        type: audioOnly ? 'audio' : 'video',
         duration: rec.duration,
         width: rec.width,
         height: rec.height,
         hasAudio: rec.hasAudio,
-        hasVideo: true,
+        hasVideo: rec.hasVideo,
         fps: rec.fps
       }
-      addRecording(item)
+      if (audioOnly) addAudioRecording(item, agulhaRef.current)
+      else addRecording(item)
       setBusy('')
       // Keep the panel open so you can immediately record the next take — the
       // camera stream stays live. Just bump the saved count as confirmation.
@@ -693,8 +754,12 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
             autoPlay
             muted
             playsInline
-            style={{ width: '100%', borderRadius: 8, background: '#000', aspectRatio: '16 / 9' }}
+            style={{
+              width: '100%', borderRadius: 8, background: '#000', aspectRatio: '16 / 9',
+              display: mode === 'audio' ? 'none' : undefined
+            }}
           />
+          {mode === 'audio' && <MicMeter stream={micStreamRef.current} />}
           {mode === 'screen' && (
             <video
               ref={camPipRef}
@@ -720,13 +785,20 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
           <label>Modo</label>
           <select
             value={mode}
-            onChange={(e) => setMode(e.target.value as 'cam' | 'screen' | 'screenonly')}
+            onChange={(e) => setMode(e.target.value as 'cam' | 'screen' | 'screenonly' | 'audio')}
             disabled={recording}
           >
             <option value="cam">🎥 Só câmera</option>
             <option value="screenonly">🖥 Só tela</option>
             <option value="screen">🖥 Tela + câmera (tutorial)</option>
+            <option value="audio">🎙 Só áudio (narração)</option>
           </select>
+          {mode === 'audio' && (
+            <p className="hint">
+              Grava só a sua voz. Cada fala entra numa faixa de áudio, no ponto onde a agulha
+              está, e a próxima fala começa logo depois da anterior.
+            </p>
+          )}
         </div>
 
         {isScreen && (
@@ -778,7 +850,7 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
           </div>
         )}
 
-        {mode !== 'screenonly' && (
+        {mode !== 'screenonly' && mode !== 'audio' && (
           <div className="field">
             <label>Câmera</label>
             <select value={camId} onChange={(e) => setCamId(e.target.value)} disabled={recording}>
@@ -802,7 +874,7 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
           </select>
         </div>
 
-        {hasBroadcast ? (
+        {mode === 'audio' ? null : hasBroadcast ? (
           <p className="hint">
             ★ <b>NVIDIA Broadcast</b> disponível — as fontes marcadas já saem processadas na GPU ao
             vivo (fundo removido, ruído cancelado). Para a <b>câmera</b>, abra o Broadcast e ative a
@@ -827,6 +899,7 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
           </p>
         )}
 
+        {mode !== 'audio' && (
         <div className="field">
           <label>Resolução {live && <span className="hint">— entregando {live}</span>}</label>
           <select
@@ -841,9 +914,10 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
             ))}
           </select>
         </div>
+        )}
 
         {/* No camera in screen-only, so nothing to lock exposure/focus on. */}
-        {mode !== 'screenonly' && (
+        {mode !== 'screenonly' && mode !== 'audio' && (
           <div className="field">
             <button className="btn" onClick={doLock} disabled={recording || lock === 'travado'}>
               🔒 Travar câmera
@@ -893,6 +967,53 @@ export function RecordPanel({ onClose }: { onClose: () => void }): JSX.Element {
   ) : (
     <div className="modal-backdrop" onClick={onClose}>
       {shell}
+    </div>
+  )
+}
+
+// Medidor do microfone no modo Só áudio: no lugar do preview de vídeo (que
+// ficaria preto), mostra se a voz está chegando. Componente de nível de
+// módulo — nunca declarado dentro do painel (ver CLAUDE.md).
+function MicMeter({ stream }: { stream: MediaStream | null }): JSX.Element {
+  const [nivel, setNivel] = useState(0)
+  useEffect(() => {
+    if (!stream || !stream.getAudioTracks().length) return
+    const ctx = new AudioContext()
+    const an = ctx.createAnalyser()
+    an.fftSize = 1024
+    ctx.createMediaStreamSource(stream).connect(an)
+    const buf = new Float32Array(an.fftSize)
+    let h = 0
+    const tick = (): void => {
+      an.getFloatTimeDomainData(buf)
+      let pico = 0
+      for (const v of buf) pico = Math.max(pico, Math.abs(v))
+      // escala em dB: -60 dB = vazio, 0 dB = cheio
+      const db = 20 * Math.log10(pico || 1e-6)
+      setNivel(Math.max(0, Math.min(1, (db + 60) / 60)))
+      h = requestAnimationFrame(tick)
+    }
+    h = requestAnimationFrame(tick)
+    return () => {
+      cancelAnimationFrame(h)
+      void ctx.close()
+    }
+  }, [stream])
+  const cor = nivel > 0.95 ? '#ff5a5a' : nivel > 0.8 ? '#ffb020' : '#7ee081'
+  return (
+    <div
+      style={{
+        borderRadius: 8, background: '#111', padding: '22px 18px', display: 'flex',
+        flexDirection: 'column', alignItems: 'center', gap: 12
+      }}
+    >
+      <div style={{ fontSize: 34 }}>🎙</div>
+      <div style={{ color: '#ddd', fontSize: 14 }}>
+        {stream ? 'Microfone ligado — fale para ver o nível' : 'Abrindo o microfone…'}
+      </div>
+      <div style={{ width: '100%', height: 12, borderRadius: 6, background: '#2a2a2a', overflow: 'hidden' }}>
+        <div style={{ width: `${Math.round(nivel * 100)}%`, height: '100%', background: cor, transition: 'width 60ms linear' }} />
+      </div>
     </div>
   )
 }

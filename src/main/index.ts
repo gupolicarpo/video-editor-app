@@ -810,10 +810,10 @@ function registerIpc(): void {
   )
   ipcMain.handle(
     'record:streamClose',
-    async (_e, payload: { id: string; fps: number; hasAudio: boolean }) => {
+    async (_e, payload: { id: string; fps: number; hasAudio: boolean; audioOnly?: boolean }) => {
       try {
         const rec = await closeRecordingStream(
-          app.getPath('userData'), payload.id, payload.fps, payload.hasAudio
+          app.getPath('userData'), payload.id, payload.fps, payload.hasAudio, !!payload.audioOnly
         )
         allowMediaPath(rec.path)
         return { ok: true, rec }

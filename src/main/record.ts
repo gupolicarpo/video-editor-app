@@ -12,6 +12,8 @@ export interface SavedRecording {
   width: number
   height: number
   hasAudio: boolean
+  /** false nas gravações Só áudio (.m4a) */
+  hasVideo: boolean
   fps: number
 }
 
@@ -104,7 +106,8 @@ export async function closeRecordingStream(
   dir: string,
   id: string,
   fps = 30,
-  hasAudio = true
+  hasAudio = true,
+  audioOnly = false
 ): Promise<SavedRecording> {
   const f = fluxos.get(id)
   if (!f) throw new Error('Gravação não encontrada: ' + id)
@@ -112,7 +115,7 @@ export async function closeRecordingStream(
   await new Promise<void>((resolve) => f.stream.end(() => resolve()))
   fluxos.delete(id)
   const baseName = basename(f.raw, '.webm')
-  return normalizeRecording(dir, f.raw, baseName, fps, hasAudio)
+  return normalizeRecording(dir, f.raw, baseName, fps, hasAudio, audioOnly)
 }
 
 /** Fecha o arquivo sem normalizar — usado quando a normalização falha, para o
@@ -131,10 +134,11 @@ async function normalizeRecording(
   raw: string,
   baseName: string,
   fps = 30,
-  hasAudio = true
+  hasAudio = true,
+  audioOnly = false
 ): Promise<SavedRecording> {
   const outDir = join(dir, 'recordings')
-  const out = join(outDir, `${baseName}.mp4`)
+  const out = join(outDir, `${baseName}.${audioOnly ? 'm4a' : 'mp4'}`)
 
   await new Promise<void>((resolve, reject) => {
     const r = String(Math.round(fps) || 30)
@@ -150,7 +154,8 @@ async function normalizeRecording(
         ]
       : ['-vf', `fps=${r}`]
 
-    const args = [
+    // Só áudio: o microfone em Opus/WebM vira AAC num .m4a, sem faixa de vídeo.
+    const args = audioOnly ? ['-y', '-i', raw, '-vn', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', out] : [
       '-y',
       '-i', raw,
       ...mapping,
@@ -190,6 +195,7 @@ async function normalizeRecording(
     width: meta.width,
     height: meta.height,
     hasAudio: meta.hasAudio,
+    hasVideo: !audioOnly,
     fps: meta.fps
   }
 }

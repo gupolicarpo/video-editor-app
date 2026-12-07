@@ -3,6 +3,7 @@ import { nanoid } from 'nanoid'
 import type { Clip, Marker, MediaItem, ProjectData, TextConfig, Track } from './types'
 import { defaultEffect, CAMERA_MOTIONS } from './motion'
 import { closeGaps } from './rippleTrim'
+import { freeLane } from './lanes'
 
 interface Snapshot {
   media: MediaItem[]
@@ -53,6 +54,8 @@ interface EditorState extends Snapshot {
   addMedia: (m: MediaItem) => void
   addRecording: (m: MediaItem) => void
   addDualRecording: (screen: MediaItem, cam: MediaItem) => void
+  /** at = agulha no instante em que a gravação COMEÇOU (padrão: agulha atual) */
+  addAudioRecording: (m: MediaItem, at?: number) => void
   setMediaAudioPaths: (mediaId: string, audioPath: string | null, audioPaths: string[] | null) => void
   setMediaEditProxy: (mediaId: string, path: string | null) => void
   relinkMedia: (mediaId: string, newPath: string) => void
@@ -102,37 +105,6 @@ interface EditorState extends Snapshot {
   setProxyProgress: (id: string, pct: number | null) => void
   setMasterVolume: (volume: number) => void
   setProject: (patch: Partial<Pick<EditorState, 'projectW' | 'projectH' | 'projectFps'>>) => void
-}
-
-// A recording lands EXACTLY on the playhead. When the preferred lane is already
-// busy there we slide the take UP to a free lane (creating one if every lane is
-// occupied) instead of sliding it FORWARD to the next gap — sliding forward is
-// what used to dump every take at the end of the timeline. Nothing already on
-// the timeline moves: rippling the lane right would shift edits the user
-// already made and desync paired screen/camera clips.
-function freeVideoLane(
-  tracks: Track[],
-  clips: Clip[],
-  start: number,
-  dur: number,
-  opts: { exclude?: string[]; prefer?: string | null; from?: 'top' | 'bottom' } = {}
-): { trackId: string; tracks: Track[] } {
-  const eps = 1e-3
-  const busy = (id: string): boolean =>
-    clips.some(
-      (c) => c.trackId === id && c.start < start + dur - eps && c.start + c.duration > start + eps
-    )
-  const vids = tracks.filter((t) => t.kind === 'video')
-  let order = opts.from === 'bottom' ? [...vids].reverse() : vids
-  const pref = opts.prefer ? vids.find((t) => t.id === opts.prefer) : undefined
-  if (pref) order = [pref, ...order.filter((t) => t.id !== pref.id)]
-  for (const t of order) {
-    if (opts.exclude?.includes(t.id)) continue
-    if (!busy(t.id)) return { trackId: t.id, tracks }
-  }
-  // Every lane is taken at this instant — add one on top (index 0 is topmost).
-  const t: Track = { id: nanoid(6), name: `Vídeo ${vids.length + 1}`, kind: 'video' }
-  return { trackId: t.id, tracks: [t, ...tracks] }
 }
 
 let lastThrottle = 0
@@ -362,8 +334,8 @@ export const useEditor = create<EditorState>((set, get) => ({
     // Screen is the base layer, so it looks for a free lane from the bottom up;
     // the camera takes another free lane and must end up ABOVE it or the PiP
     // would be composited underneath the screen capture.
-    const a = freeVideoLane(s.tracks, s.clips, start, dur, { from: 'bottom' })
-    const b = freeVideoLane(a.tracks, s.clips, start, dur, { exclude: [a.trackId] })
+    const a = freeLane('video', s.tracks, s.clips, start, dur, { from: 'bottom' })
+    const b = freeLane('video', a.tracks, s.clips, start, dur, { exclude: [a.trackId] })
     const tracks = b.tracks
     const idx = (id: string): number => tracks.findIndex((t) => t.id === id)
     const [camId, screenId] =
@@ -415,7 +387,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       (selClip && s.tracks.find((t) => t.id === selClip.trackId && t.kind === 'video')?.id) ||
       s.tracks.find((t) => t.id === s.selectedTrackId && t.kind === 'video')?.id ||
       null
-    const { trackId, tracks } = freeVideoLane(s.tracks, s.clips, start, dur, { prefer })
+    const { trackId, tracks } = freeLane('video', s.tracks, s.clips, start, dur, { prefer })
     const clip = baseClip({
       mediaId: m.id,
       trackId,
@@ -424,6 +396,30 @@ export const useEditor = create<EditorState>((set, get) => ({
       duration: dur,
       fit: 'contain'
     })
+    set(() => ({
+      media: [...s.media, m],
+      tracks,
+      clips: [...s.clips, clip],
+      selectedClipId: clip.id,
+      playhead: start + dur
+    }))
+  },
+
+  // Só áudio: a fala cai na agulha numa faixa de ÁUDIO livre por toda a
+  // duração (cria uma no fim se nenhuma estiver), e a agulha pula para o fim
+  // dela — falas seguidas emendam sozinhas.
+  addAudioRecording: (m, at) => {
+    get().commit()
+    const s = get()
+    const dur = m.duration || 3
+    const start = Math.max(0, at ?? s.playhead)
+    const selClip = s.clips.find((c) => c.id === s.selectedClipId)
+    const prefer =
+      (selClip && s.tracks.find((t) => t.id === selClip.trackId && t.kind === 'audio')?.id) ||
+      s.tracks.find((t) => t.id === s.selectedTrackId && t.kind === 'audio')?.id ||
+      null
+    const { trackId, tracks } = freeLane('audio', s.tracks, s.clips, start, dur, { prefer })
+    const clip = baseClip({ mediaId: m.id, trackId, type: 'audio', start, duration: dur })
     set(() => ({
       media: [...s.media, m],
       tracks,

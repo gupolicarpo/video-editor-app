@@ -121,11 +121,11 @@ const api = {
     ipcRenderer.invoke('record:streamOpen', baseName),
   recordStreamChunk: (id: string, bytes: ArrayBuffer): Promise<boolean> =>
     ipcRenderer.invoke('record:streamChunk', id, bytes),
-  recordStreamClose: (payload: { id: string; fps: number; hasAudio: boolean }): Promise<{
+  recordStreamClose: (payload: { id: string; fps: number; hasAudio: boolean; audioOnly?: boolean }): Promise<{
     ok: boolean
     rec?: {
       path: string; duration: number; width: number; height: number
-      hasAudio: boolean; fps: number
+      hasAudio: boolean; hasVideo: boolean; fps: number
     }
     error?: string
     raw?: string | null
