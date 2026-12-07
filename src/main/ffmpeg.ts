@@ -1250,7 +1250,7 @@ async function detectVpxAlpha(src: string): Promise<'vp9' | 'vp8' | null> {
       '-print_format', 'json', src
     ])
     const s = j.streams?.[0] || {}
-    const hasAlpha = /yuva|rgba|bgra|argb|abgr|ya8|pal8/.test(s.pix_fmt || '') || String(s.tags?.alpha_mode ?? '') === '1'
+    const hasAlpha = /yuva|rgba|bgra|argb|abgr|ya8|pal8/.test(s.pix_fmt || '') || String(s.tags?.alpha_mode ?? s.tags?.ALPHA_MODE ?? '') === '1'
     if (!hasAlpha) return null
     if (s.codec_name === 'vp9') return 'vp9'
     if (s.codec_name === 'vp8') return 'vp8'

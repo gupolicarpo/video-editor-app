@@ -108,7 +108,10 @@ export async function ensureEditProxy(src: string, cb: EnsureCallbacks): Promise
   const streams: any[] = probe.streams || []
   const vStream = streams.find((s) => s.codec_type === 'video') || {}
   const aStream = streams.find((s) => s.codec_type === 'audio')
-  if (hasAlpha(vStream.pix_fmt, vStream.tags?.alpha_mode)) {
+  // O Matroska grava a marca como ALPHA_MODE (maiúsculas); o ffprobe devolve a chave como está.
+  const tags: Record<string, unknown> = vStream.tags || {}
+  const alphaTag = Object.entries(tags).find(([k]) => k.toLowerCase() === 'alpha_mode')?.[1]
+  if (hasAlpha(vStream.pix_fmt, alphaTag)) {
     return { status: 'skip' }
   }
 
